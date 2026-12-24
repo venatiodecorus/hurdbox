@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# hurdbox — sbx-style sandboxes for coding agents on GNU Hurd subhurds. See PLAN.md.
+#
+# Manage overlay-backed sandboxes and host credential-proxy configuration.
+set -euo pipefail
+
+CFG="${HURDBOX_CONFIG:-$HOME/.config/hurdbox}"
+
+usage() {
+  sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'
+  echo "usage: hurdbox policy [allow|deny|default|list] [HOST|MODE]"
+  echo "       hurdbox secret [set|list] [HOST]"
+  echo "       hurdbox sandbox [up|run|enter|status|down|list] ..."
+  echo "       hurdbox <agent> [ARGS...]   (agents.d/*.sh)"
+  exit 2
+}
+
+policy_usage() { echo "usage: hurdbox policy allow|deny HOST" >&2
+                  echo "       hurdbox policy default allow|deny" >&2
+                  echo "       hurdbox policy list" >&2; exit 2; }
+
+secret_usage() { echo "usage: hurdbox secret set HOST   (value read from stdin)" >&2
+                  echo "       hurdbox secret list       (hosts only, never values)" >&2; exit 2; }
+
+cmd="${1:-}"; [ $# -gt 0 ] && shift || true
+case "$cmd" in
+  sandbox)
+    exec "$(dirname "$(readlink -f "$0")")/../scripts/sandbox.sh" "$@"
+    ;;
+
+  agents)
+    d="${HURDBOX_AGENTS_DIR:-$(dirname "$(readlink -f "$0")")/../agents.d}"
+    for f in "$d"/*.sh; do
+      [[ -f "$f" ]] || continue
+      f=${f##*/}
+      echo "${f%.sh}"
+    done
+    ;;
+
+  policy)
+    sub="${1:-}"; [ $# -gt 0 ] && shift || true
+    mkdir -p "$CFG"
+    case "$sub" in
+      allow|deny)
+        host="${1:?hostname required}"; shift
+        printf '%s %s\n' "$sub" "$host" >> "$CFG/policy"
+        echo "hurdbox: $sub $host" ;;
+      default)
+        mode="${1:?allow or deny required}"
+        case "$mode" in allow|deny) ;; *) policy_usage ;; esac
+        printf 'default %s\n' "$mode" >> "$CFG/policy"
+        echo "hurdbox: default $mode" ;;
+      list)
+        [ -f "$CFG/policy" ] && cat "$CFG/policy" || echo "hurdbox: no policy entries ($CFG/policy)" ;;
+      *) policy_usage ;;
+    esac
+    ;;
+
+  secret)
+    sub="${1:-}"; [ $# -gt 0 ] && shift || true
+    mkdir -p "$CFG"
+    case "$sub" in
+      set)
+        host="${1:?hostname required}"
+        [ -t 0 ] && echo "Enter secret for $host (input hidden, one line):" >&2
+        value="$(sed -n 1p)"
+        [ -n "$value" ] || { echo "hurdbox: empty secret, aborting" >&2; exit 1; }
+        touch "$CFG/secrets"
+        chmod 600 "$CFG/secrets"
+        # Replace any existing entry for the host, keep the rest.
+        grep -v "^${host}=" "$CFG/secrets" > "$CFG/secrets.tmp" 2>/dev/null || true
+        printf '%s=%s\n' "$host" "$value" >> "$CFG/secrets.tmp"
+        mv "$CFG/secrets.tmp" "$CFG/secrets"
+        chmod 600 "$CFG/secrets"
+        echo "hurdbox: secret stored for $host" ;;
+      list)
+        [ -f "$CFG/secrets" ] && cut -d= -f1 "$CFG/secrets" \
+          || echo "hurdbox: no secrets ($CFG/secrets)" ;;
+      *) secret_usage ;;
+    esac
+    ;;
+
+  *)
+    repo="$(dirname "$(readlink -f "$0")")/.."
+    agents_dir="${HURDBOX_AGENTS_DIR:-$repo/agents.d}"
+    if [[ "$cmd" =~ ^[A-Za-z0-9_-]+$ && -f "$agents_dir/$cmd.sh" ]]; then
+      exec "$repo/scripts/agent.sh" "$cmd" "$@"
+    fi
+    usage
+    ;;
+esac

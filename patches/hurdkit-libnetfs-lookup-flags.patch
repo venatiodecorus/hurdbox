@@ -1,0 +1,50 @@
+--- a/libnetfs/netfs.h
++++ b/libnetfs/netfs.h
+@@ -215,6 +215,11 @@
+ error_t netfs_attempt_lookup (struct iouser *user, struct node *dir,
+ 			      const char *name, struct node **np);
+ 
++/* The flags (O_*) of the dir_lookup request currently being served on
++   this thread, published around netfs_attempt_lookup.  Translators
++   whose lookup hook needs the raw-intent bit (O_NOTRANS) read this.  */
++int netfs_lookup_flags (void);
++
+ /* The user must define this function.  Delete NAME in DIR (which is
+    locked) for USER.  */
+ error_t netfs_attempt_unlink (struct iouser *user, struct node *dir,
+--- a/libnetfs/dir-lookup.c
++++ b/libnetfs/dir-lookup.c
+@@ -25,6 +25,14 @@
+ #include "netfs.h"
+ #include "fs_S.h"
+ #include "callbacks.h"
++
++/* See netfs.h: netfs_lookup_flags. */
++__thread int __netfs_lookup_flags;
++int
++netfs_lookup_flags (void)
++{
++  return __netfs_lookup_flags;
++}
+ #include "misc.h"
+ 
+ kern_return_t
+@@ -172,8 +180,16 @@
+ 	    netfs_nref (np);
+ 	  }
+       else
+-	/* Attempt a lookup on the next pathname component. */
+-	err = netfs_attempt_lookup (dircred->user, dnp, filename, &np);
++	/* Attempt a lookup on the next pathname component.  Publish the
++	   request's flags in a thread-local around the hook: translators
++	   (overlayfs) need the raw-intent bit (O_NOTRANS) their lookup
++	   hook signature cannot receive.  */
++	{
++	  int saved_lookup_flags = __netfs_lookup_flags;
++	  __netfs_lookup_flags = flags;
++	  err = netfs_attempt_lookup (dircred->user, dnp, filename, &np);
++	  __netfs_lookup_flags = saved_lookup_flags;
++	}
+ 
+       /* At this point, DNP is unlocked */
+ 

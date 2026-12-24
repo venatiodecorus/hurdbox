@@ -1,0 +1,72 @@
+#!/bin/sh
+# subhurd cell runsytem — exec'd by startup (via console-run) after proc/auth are up.
+#
+# The kernel command line passed to `boot -c` reaches this script as arguments
+# (boot -> startup argv -> runsystem argv), so the per-sandbox configuration rides
+# along without touching the root store:
+#
+#   ip=10.0.2.N gw=10.0.2.2 share=10.0.2.2:PORT proxy=10.0.2.2:PORT agent=COMMAND
+#
+# The agent command (if given) runs against the mapped workspace; otherwise an
+# interactive shell keeps the console alive.
+export PATH=/bin:/usr/bin:/sbin:/usr/sbin
+IP= GW=10.0.2.2 SHARE= PROXY= AGENT=
+for a in "$@"; do
+  case "$a" in
+    ip=*)    IP=${a#ip=} ;;
+    gw=*)    GW=${a#gw=} ;;
+    share=*) SHARE=${a#share=} ;;
+    proxy=*) PROXY=${a#proxy=} ;;
+    agent=*) AGENT=${a#agent=} ;;
+  esac
+done
+
+echo "[cell] runsytem: translators"
+settrans -c /dev/null /hurd/null
+mkdir -p /servers/socket
+settrans -c /servers/socket/1 /hurd/pflocal
+
+echo "[cell] runsytem: network ($IP gw $GW)"
+settrans -c /servers/socket/2 /hurd/pfinet -i eth0 -a "$IP" -g "$GW" -m 255.255.255.0
+
+# netcheck: the host credproxy is a real listener; a dead route or pfinet
+# fails this in seconds (bash /dev/tcp needs no tools).
+netcheck() { bash -c "exec 3<>/dev/tcp/${PROXY%%:*}/${PROXY##*:}" 2>/dev/null && echo OK || echo FAIL; }
+echo "[cell] netcheck after pfinet: $(netcheck)"
+
+if [ -n "$SHARE" ]; then
+  echo "[cell] runsytem: workspace from $SHARE"
+  settrans -c /workspace /hurd/9pfs "$SHARE"
+  echo "[cell] netcheck after 9p: $(netcheck)"
+fi
+
+if [ -n "$PROXY" ]; then
+  echo "[cell] runsytem: egress via $PROXY"
+  export HTTP_PROXY="http://$PROXY" HTTPS_PROXY="http://$PROXY"
+  export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" NO_PROXY="10.0.2.2"
+  # Agents point at the proxy's origin-form routes; the dummy key never leaves
+  # the sandbox — credproxy strips it and injects the real one on the host.
+  export ANTHROPIC_BASE_URL="http://$PROXY/api.anthropic.com"
+  export OPENAI_BASE_URL="http://$PROXY/api.openai.com"
+  export ANTHROPIC_API_KEY="hurdbox-dummy"
+  export OPENAI_API_KEY="hurdbox-dummy"
+  echo "[cell] netcheck after proxy env: $(netcheck)"
+fi
+
+echo "[cell] runsytem: sshd"
+mkdir -p /run/sshd && chmod 700 /run/sshd
+ssh-keygen -A >/dev/null 2>&1
+/usr/sbin/sshd -D -e -o "ListenAddress=$IP" -o PasswordAuthentication=no \
+  -o PermitRootLogin=without-password &
+sleep 2
+echo "[cell] netcheck after sshd: $(netcheck)"
+echo "[cell] sshd check: $(ps -eo command | grep -c '[s]shd') procs"
+
+if [ -n "$AGENT" ]; then
+  echo "[cell] runsytem: agent: $AGENT"
+  cd /workspace 2>/dev/null || cd /
+  exec sh -c "$AGENT"
+fi
+
+echo "[cell] runsytem: ready (console shell)"
+exec /bin/sh

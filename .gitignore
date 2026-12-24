@@ -1,0 +1,22 @@
+# Run evidence — dated, regenerated at will, never committed.
+results/
+
+# Local worktrees used for triage/experiments.
+.worktrees/
+
+# Local agent-harness config (points at machine-specific sibling paths).
+opencode.jsonc
+
+# Python byte-compilation and test artifacts.
+__pycache__/
+*.py[co]
+.pytest_cache/
+
+# Local runtime/editor clutter.
+*.log
+*.pid
+.DS_Store
+*~
+*.swp
+
+# Scratch state lives in /tmp/opencode/hurdbox, never in the repo.
