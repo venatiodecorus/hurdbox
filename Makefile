@@ -31,7 +31,7 @@ vm-run: ## run a command in the VM, e.g. make vm-run CMD='ls /'
 vm-ssh: ## interactive shell in the VM
 	$(VM) ssh
 
-vm-deploy-subhurd: ## build patched boot and deploy the subhurd stack on a fresh virtio VM
+vm-deploy-subhurd: ## build boot and deploy the subhurd stack on a fresh virtio VM
 	bash scripts/deploy-subhurd.sh
 
 test-proxy: ## run the credproxy test suite -> results/credproxy-<date>.tap

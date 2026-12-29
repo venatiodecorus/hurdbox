@@ -3,7 +3,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
-subhurd="$REPO_ROOT/../subhurd"
+subhurd="$SUBHURD"
 vm="$REPO_ROOT/scripts/vm.sh"
 
 mkdir -p "$SCRATCH"
@@ -14,10 +14,9 @@ payload="$staging/payload"
 boot="${BOOT:-}"
 if [[ -z "$boot" ]]; then
   mkdir -p "$staging/source" "$staging/build"
-  git -C "$HURDKIT/3p/hurd" archive HEAD | tar -xf - -C "$staging/source"
-  patch --batch --forward -d "$staging/source" -p1 < "$REPO_ROOT/patches/hurd-boot-priority-fallback.patch"
+  git -C "$HURD" archive HEAD | tar -xf - -C "$staging/source"
   ln -s "$subhurd/patches" "$staging/patches"
-  echo "hurdbox: building patched boot"
+  echo "hurdbox: building boot"
   if ! make -C "$staging" -f "$subhurd/Makefile" boot \
       "HURD=$staging/source" "HURDKIT_DIR=$HURDKIT" > "$staging/boot.log" 2>&1; then
     tail -60 "$staging/boot.log" >&2
@@ -28,7 +27,7 @@ fi
 
 # Use the upstream install manifest, without rebuilding the sibling checkout.
 make -C "$subhurd" -o all install "DESTDIR=$payload" "HURDKIT_DIR=$HURDKIT" "BOOT=$boot"
-install -m 0755 "$REPO_ROOT/../overlayfs/overlayfs.static" "$payload/hurd/overlayfs"
+install -m 0755 "$OVERLAYFS/overlayfs.static" "$payload/hurd/overlayfs"
 install -m 0755 "$subhurd/build/ext2fs.static.patched" "$payload/hurd/ext2fs.static"
 install -m 0755 "$subhurd/build/startup.static.patched" "$payload/hurd/startup"
 install -m 0755 "$HURDKIT/build/hurd-servers/pfinet/pfinet" "$payload/hurd/pfinet"

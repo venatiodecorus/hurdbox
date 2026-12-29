@@ -8,6 +8,7 @@ set -u
 cd "$(dirname "$0")/.."
 unset NO_PROXY no_proxy ALL_PROXY all_proxy
 
+mkdir -p /tmp/opencode/hurdbox
 D=$(mktemp -d /tmp/opencode/hurdbox/credproxy-test.XXXXXX)
 UP_PID=""; PROXY_PID=""; PROXY_PID2=""; UP_TLS_PID=""
 cleanup() {

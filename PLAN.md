@@ -80,9 +80,8 @@ and exit status before a host deadline, and verified deletion. Keep the
 namespace inspection socket private. Test the stock proc and hkproc
 configurations explicitly before choosing a default.
 The unpatched boot returned SSH status 254 with either proc variant.
-The [boot priority fallback patch](patches/hurd-boot-priority-fallback.patch)
-restores command execution with `pam_limits.so` still required in a
-stock-proc cell. The full upstream loose-file smoke with hkproc returned
+The boot priority fallback fix in the Hurd fork restores command execution
+with `pam_limits.so` still required in a stock-proc cell. The full upstream loose-file smoke with hkproc returned
 0 (`SMOKE PASS`, 246 seconds) using the relinked patched boot. See
 [`results/integration-2026-12-23.md`](results/integration-2026-12-23.md).
 Also verify deletion of the upper and slot: `subhurd-del` reported success
@@ -197,22 +196,15 @@ Hardening completed in this pass:
   trusted inside the cell; ownership display is cosmetic for v0.1 and
   recorded in ancillary #17.
 
-**Phase E — upstreaming (patches prepared; handoff pending).**
-Local changes needed to build the stack are captured under `patches/` for
-handoff to the sibling forks (never pushed from here):
-- `hurdkit-libnetfs-lookup-flags.patch`: adds `netfs_lookup_flags()` to
-  3p/hurd libnetfs (replaces the local build-tree + prefix edit; needs the
-  hurdkit fork merge and toolchain rebuild).
-- `subhurd-local-build-fixes.patch`: the `mkbootstrap.py` absent-prefix guard
-  and the `subhurd-proc-list` link line (`-lihash -lshouldbeinlibc`).
-- `hurd-boot-priority-fallback.patch`: Hurd boot priority fallback until the
-  running Hurd/glibc combination handles the `EOPNOTSUPP` stub upstream.
-- `hkproc-priority-api.patch`: current hkproc already carries three of the
-  four proc fixes between 881e887b and the pin (deferred parent alerts,
-  dead-namespace relay tolerance, bounded msgport wait); the missing
-  `task_max_priority`/`processor_set_max_priority` priority fix is captured
-  as a patch. A patched copy cross-built and passed `make test` (host
-  cooldown and waiter tests); the patch is ready for hkproc upstream.
+**Phase E — upstreaming (done).**
+The local changes needed to build the stack have been merged into the sibling
+forks and the temporary `patches/` directory has been removed:
+- `netfs_lookup_flags()` in libnetfs is in the Hurd fork (`../hurd`), rebuilt
+  into the toolchain and overlayfs.
+- The subhurd `mkbootstrap.py` absent-prefix guard and `subhurd-proc-list`
+  link line are in `../subhurd-fork`.
+- The Hurd boot priority fallback is in the Hurd fork.
+- The hkproc priority API fix is in `../hkproc-fork`.
 
 ## Definition of done (v0.1)
 
@@ -225,10 +217,9 @@ a request to a non-allowlisted host fails, and teardown leaves nothing behind.
 ## Repo-to-repo contracts
 
 - hurdkit (`../hurdkit`): read-only for us; the cross toolchain + build trees +
-  images + `hurd_vm.sh`. Our local libnetfs build-tree edit is a stopgap —
-  upstream via patch (phase E).
-- `../subhurd`, `../overlayfs`, `../hkproc`: hurdkit-org family, same patch
-  discipline (never push from here; local build fixes flagged for upstream).
+  images + `hurd_vm.sh`; synced against the Hurd fork (`../hurd`).
+- `../subhurd-fork`, `../overlayfs`, `../hkproc-fork`: hurdkit-org family,
+  same patch discipline (never push from here).
 - `../node-hurd`: node binaries for agent runtimes, when agents need node.
 - vm conventions: our ports 3350/3800-4199; subhurd cell ports 2200+N via
   HOSTFWDS; smoke uses 5657/2201. One VM instance at a time (shared aux disk).

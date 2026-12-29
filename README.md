@@ -34,22 +34,36 @@ environment and sibling-repo contracts are in [AGENTS.md](AGENTS.md).
 ## Requirements
 
 Hurdbox is glue around a small stack of sibling checkouts, expected next to this
-repository:
+repository by default. The paths are defined in `scripts/env.sh` and can each be
+overridden by exporting the matching environment variable:
 
-| Sibling | Used for |
-|---|---|
-| `../hurdkit` | VM images, cross toolchain, keys, `hurd_vm.sh`, and the 9p host server |
-| `../subhurd` | Subhurd lifecycle, overlay roots, networking, and inspection tools |
-| `../overlayfs` | `overlayfs.static` translator used for cell root overlays |
-| `../hkproc` | Hardened proc (optional at runtime; used by the upstream smoke test) |
-| `../node-hurd` | Node.js binaries for the Pi agent runtime |
+| Sibling | Env var | Used for |
+|---|---|---|
+| `../hurdkit` | `HURDKIT` | Hurdkit fork: VM images, cross toolchain, keys, `hurd_vm.sh`, and the 9p host server |
+| `../hurd` | `HURD` | Hurd fork source: boot/server fixes (also synced into `../hurdkit/3p/hurd` when rebuilding) |
+| `../subhurd-fork` | `SUBHURD` | Subhurd fork: lifecycle, overlay roots, networking, inspection tools, and bootstrap/ext2fs/startup artifacts |
+| `../overlayfs` | `OVERLAYFS` | `overlayfs.static` translator used for cell root overlays |
+| `../hkproc-fork` | `HKPROC` | hkproc fork: hardened proc (optional at runtime; used by the upstream subhurd smoke test) |
+| `../node-hurd` | — | Node.js binaries for the Pi agent runtime |
+
+If your checkouts are elsewhere, set the paths explicitly, for example:
+
+```sh
+export HURDKIT=/path/to/hurdkit
+export HURD=/path/to/hurd
+export SUBHURD=/path/to/subhurd-fork
+export OVERLAYFS=/path/to/overlayfs
+export HKPROC=/path/to/hkproc-fork
+```
+
+These local checkouts are temporary: once the distribution image carries the
+subhurd/overlayfs/proc stack directly, they will no longer be required.
 
 Host tools: Linux with KVM, QEMU, OpenSSH (`ssh`/`scp`), OpenBSD `nc`, `python3`,
 `make`, `git`, `patch`, `tar`, and standard coreutils. See [AGENTS.md](AGENTS.md)
 and the sibling repositories for building the VM image and stack artifacts.
 
-State defaults to `/tmp/opencode/hurdbox` (override with `SCRATCH`); set
-`HURDKIT` if the hurdkit checkout is not at `../hurdkit`.
+State defaults to `/tmp/opencode/hurdbox` (override with `SCRATCH`).
 
 ## Quick start
 
@@ -109,7 +123,11 @@ stages the Hurd Node.js tarball from `../node-hurd/dist` (or
 | `HURDBOX_PROXY_UPSTREAM_SCHEME` | `https` | Use `http` only with local fixtures |
 | `HURDBOX_MASK_FILE` | unset | Extra host file of paths to mask during cell boot |
 | `HURDBOX_AGENTS_DIR` | repo `agents.d/` | Alternate agent definitions directory |
-| `HURDKIT` | `../hurdkit` | Hurdkit checkout path |
+| `HURDKIT` | `../hurdkit` | Hurdkit fork checkout (images, toolchain, keys) |
+| `HURD` | `../hurd` | Hurd fork source (boot build and sibling rebuilds) |
+| `SUBHURD` | `../subhurd-fork` | Subhurd fork checkout (tools and prebuilt cell artifacts) |
+| `OVERLAYFS` | `../overlayfs` | overlayfs checkout (`overlayfs.static`) |
+| `HKPROC` | `../hkproc-fork` | hkproc fork checkout (optional runtime; smoke test) |
 | `SCRATCH` | `/tmp/opencode/hurdbox` | Throwaway VM/staging state |
 
 Policy directory files (`policy`, `secrets`) and per-cell policy files must resolve
@@ -145,6 +163,20 @@ Integration tests boot throwaway VMs under `SCRATCH`; inspect leftovers with
 `make vm-list`. Run evidence is written under `results/` and is intentionally not
 committed.
 
+The upstream subhurd smoke test (run from `$SUBHURD`) still resolves
+`~/src/hurdkit-4`, `~/src/overlayfs`, and `~/src/hkproc`. For local runs, point
+those symlinks at the fork checkouts:
+
+```sh
+# from the hurdbox checkout
+source scripts/env.sh
+mkdir -p "$HOME/src"
+ln -sfn "$HURDKIT" "$HOME/src/hurdkit-4"
+ln -sfn "$OVERLAYFS" "$HOME/src/overlayfs"
+ln -sfn "$HKPROC" "$HOME/src/hkproc"
+HURDKIT_DIR="$HURDKIT" make -C "$SUBHURD" smoke SMOKE_OPTS='--no-deb'
+```
+
 ## Repository layout
 
 | Path | Contents |
@@ -156,9 +188,8 @@ committed.
 | `scripts/deploy-subhurd.sh` | Builds/deploys the subhurd payload into a VM |
 | `proxy/credproxy.py` | Host credential-injection and egress-policy proxy |
 | `tests/` | Fixture and integration tests |
-| `patches/` | Upstream-ready patches for sibling repositories (handoff only) |
 | `docs/` | Triage notes and filed issue writeups |
 | `roots/`, `scripts/bootcell.py` | Retired early cell machinery, kept for history |
 
-Upstream changes needed by the sibling stack are captured under `patches/` and are
-never pushed from this repository.
+Changes needed by the sibling stack have been merged into the sibling forks
+(`../hurd`, `../hurdkit`, `../subhurd-fork`, and `../hkproc-fork`).

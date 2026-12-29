@@ -6,7 +6,10 @@ agent running, LLM credentials proxied on the host, and network policy enforced 
 Sandboxes (sbx) model with a subhurd as the cell. Design, ground-truth survey and phases:
 PLAN.md.
 
-- hurdkit (VM images, cross toolchain, Hurd fork) is a checkout at `../hurdkit`. Never edit it from here.
+- Local fork checkouts are configured by `scripts/env.sh` (override via env vars):
+  `HURDKIT=../hurdkit` (VM images, cross toolchain), `HURD=../hurd` (Hurd fork source),
+  `SUBHURD=../subhurd-fork` (subhurd toolkit and artifacts), `OVERLAYFS=../overlayfs`
+  (translator), `HKPROC=../hkproc-fork` (hardened proc). Never edit these sibling repos from here.
 - Images: `make -C ../hurdkit packages` for the stock image; `make -C ../hurdkit hurd-vm-image`
   for the virtio image (hurdkit kernel, 9pfs, SMP) — subhurd and directory-mapping work wants
   the latter.
@@ -47,17 +50,18 @@ PLAN.md.
     ```
 - Subhurd sandboxes now build on the hurdkit-org subhurd stack — three sibling
   repos (all built on this machine, all read-only-for-us, same patch discipline
-  as hurdkit): `../subhurd` (the toolkit: overlayfs-backed subhurd roots,
+  as hurdkit): `../subhurd-fork` (the toolkit: overlayfs-backed subhurd roots,
   lifecycle, eth-mux networking, masking, subhurd-top inspection; run
-  `PATH=$HOME/opt/x86_64-gnu/bin:$PATH make HURDKIT_DIR=$PWD/../hurdkit` there),
-  `../overlayfs` (the translator; `make overlayfs.static`), `../hkproc`
+  `PATH=$HOME/opt/x86_64-gnu/bin:$PATH make HURDKIT_DIR=$PWD/../hurdkit HURD=$PWD/../hurd` there),
+  `../overlayfs` (the translator; `make overlayfs.static`), `../hkproc-fork`
   (hardened proc; `PATH=$HOME/opt/x86_64-gnu/bin:$PATH make CC=$HOME/opt/x86_64-gnu/bin/x86_64-gnu-gcc`).
   `~/src/{overlayfs,hurdkit-4,hkproc}` are symlinks into `~/dev/irc/` for the
-  subhurd smoke test's hardcoded paths. The old hand-rolled cell machinery
+  subhurd smoke test's hardcoded paths (`hurdkit-4` to the hurdkit fork, `hkproc`
+  to `hkproc-fork`). The old hand-rolled cell machinery
   (`roots/`, `scripts/bootcell.py`, the template/dd/aux-cycle flow) is retired
   — see PLAN.md's architecture table.
-- `make vm-deploy-subhurd` builds `boot` in scratch with
-  `patches/hurd-boot-priority-fallback.patch` for PAM-enabled child SSH.
+- `make vm-deploy-subhurd` builds `boot` in scratch from `$HURD` (with the
+  subhurd fork's patches only) and deploys the subhurd stack.
   Use `BOOT=/absolute/path/to/boot` to deploy an already built replacement.
 - Subhurd ground truth is upstream Hurd, not hurdkit (hurdkit has no subhurd code yet):
   the `boot` program, the `release/servers.boot` boot script, and `doc/hurd.texi`
