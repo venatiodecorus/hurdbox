@@ -4,11 +4,13 @@
 # Manage overlay-backed sandboxes and host credential-proxy configuration.
 set -euo pipefail
 
-CFG="${HURDBOX_CONFIG:-$HOME/.config/hurdbox}"
+repo="$(dirname "$(readlink -f "$0")")/.."
+source "$repo/scripts/policy.sh"
+CFG="${HURDBOX_PROXY_CONFIG:-${HURDBOX_CONFIG:-$HOME/.config/hurdbox}}"
 
 usage() {
   sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'
-  echo "usage: hurdbox policy [allow|deny|default|list] [HOST|MODE]"
+  echo "usage: hurdbox policy [allow|deny HOST | preset [PRESET] | default allow|deny | list]"
   echo "       hurdbox secret [set|list] [HOST]"
   echo "       hurdbox sandbox [up|run|enter|status|down|list] ..."
   echo "       hurdbox <agent> [ARGS...]   (agents.d/*.sh)"
@@ -16,6 +18,7 @@ usage() {
 }
 
 policy_usage() { echo "usage: hurdbox policy allow|deny HOST" >&2
+                  echo "       hurdbox policy preset [allow-all|default-allowlist|deny-all]" >&2
                   echo "       hurdbox policy default allow|deny" >&2
                   echo "       hurdbox policy list" >&2; exit 2; }
 
@@ -45,13 +48,42 @@ case "$cmd" in
         host="${1:?hostname required}"; shift
         printf '%s %s\n' "$sub" "$host" >> "$CFG/policy"
         echo "hurdbox: $sub $host" ;;
+      preset)
+        ws=$(pwd -P)
+        if [[ $# == 0 ]]; then
+          if preset=$(workspace_policy_get "$CFG" "$ws"); then
+            echo "$preset"
+          else
+            echo "unset (new workspaces prompt; default default-allowlist)"
+          fi
+        elif [[ $# == 1 ]] && policy_is_preset "$1"; then
+          mkdir -p "$CFG"
+          chmod 700 "$CFG" 2>/dev/null || true
+          workspace_policy_set "$CFG" "$ws" "$1" ||
+            { echo "hurdbox: could not save workspace policy under $CFG" >&2; exit 1; }
+          echo "hurdbox: workspace policy preset set to $1 ($ws)"
+        else
+          policy_usage
+        fi ;;
       default)
         mode="${1:?allow or deny required}"
         case "$mode" in allow|deny) ;; *) policy_usage ;; esac
         printf 'default %s\n' "$mode" >> "$CFG/policy"
         echo "hurdbox: default $mode" ;;
       list)
-        [ -f "$CFG/policy" ] && cat "$CFG/policy" || echo "hurdbox: no policy entries ($CFG/policy)" ;;
+        ws=$(pwd -P)
+        if preset=$(workspace_policy_get "$CFG" "$ws"); then
+          echo "preset: $preset"
+        else
+          echo "preset: unset (default default-allowlist on next run)"
+        fi
+        echo "workspace: $ws"
+        if [ -f "$CFG/policy" ]; then
+          echo "rules ($CFG/policy):"
+          cat "$CFG/policy"
+        else
+          echo "rules: none ($CFG/policy)"
+        fi ;;
       *) policy_usage ;;
     esac
     ;;
@@ -81,7 +113,6 @@ case "$cmd" in
     ;;
 
   *)
-    repo="$(dirname "$(readlink -f "$0")")/.."
     agents_dir="${HURDBOX_AGENTS_DIR:-$repo/agents.d}"
     if [[ "$cmd" =~ ^[A-Za-z0-9_-]+$ && -f "$agents_dir/$cmd.sh" ]]; then
       exec "$repo/scripts/agent.sh" "$cmd" "$@"

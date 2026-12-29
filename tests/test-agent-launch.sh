@@ -10,6 +10,7 @@ repo=$PWD
 box="$repo/bin/hurdbox"
 scratch=$(mktemp -d /tmp/opencode/hurdbox-agent-test.XXXXXX)
 export SCRATCH="$scratch" VM_NAME=agent-check HURDBOX_PROXY_UPSTREAM_SCHEME=http
+export HURDBOX_PROXY_POLICY=default-allowlist
 export HURDBOX_PROXY_CONFIG="$scratch/proxy-config"
 export HURDBOX_AGENTS_DIR="$scratch/agents"
 mkdir -p "$HURDBOX_PROXY_CONFIG" "$HURDBOX_AGENTS_DIR"

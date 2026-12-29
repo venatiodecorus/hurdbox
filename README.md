@@ -71,13 +71,20 @@ State defaults to `/tmp/opencode/hurdbox` (override with `SCRATCH`).
 # Put the CLI on PATH (or call ./bin/hurdbox directly)
 export PATH="$PWD/bin:$PATH"
 
-# Configure host-side policy and credentials (stored in ~/.config/hurdbox)
-hurdbox policy default deny
+# Run an agent in the current directory. The first run in a new workspace
+# prompts for a network security posture (allow-all, default allowlist, or deny-all).
+hurdbox pi
+
+# Inspect or change this workspace's posture later:
+hurdbox policy preset
+hurdbox policy preset allow-all
+hurdbox policy preset default-allowlist
+hurdbox policy preset deny-all
+hurdbox policy list
+
+# Add host-specific rules and credentials (stored in ~/.config/hurdbox)
 hurdbox policy allow api.anthropic.com
 hurdbox secret set api.anthropic.com   # key is read from stdin; file is chmod 0600
-
-# Run an agent in the current directory
-hurdbox pi
 ```
 
 The agent sees `$HURDBOX_PROXY_URL`, dummy provider keys, and `OPENAI_BASE_URL` /
@@ -117,9 +124,9 @@ stages the Hurd Node.js tarball from `../node-hurd/dist` (or
 | Variable | Default | Purpose |
 |---|---|---|
 | `HURDBOX_CONFIG` | `~/.config/hurdbox` | Host policy/secrets directory |
-| `HURDBOX_PROXY_CONFIG` | unset | Opt a cell into a specific proxy config directory |
-| `HURDBOX_PROXY_POLICY` | `deny-all` | Preset: `allow-all`, `balanced`, or `deny-all` |
-| `HURDBOX_PROXY_POLICY_FILE` | unset | Per-cell policy file replacing `policy` |
+| `HURDBOX_PROXY_CONFIG` | unset (`~/.config/hurdbox` for agents) | Opt a cell into a specific proxy config directory |
+| `HURDBOX_PROXY_POLICY` | workspace preset | Per-cell preset override: `allow-all`, `default-allowlist`, or `deny-all` |
+| `HURDBOX_PROXY_POLICY_FILE` | unset | Per-cell policy file replacing `policy` (base preset still applies) |
 | `HURDBOX_PROXY_UPSTREAM_SCHEME` | `https` | Use `http` only with local fixtures |
 | `HURDBOX_MASK_FILE` | unset | Extra host file of paths to mask during cell boot |
 | `HURDBOX_AGENTS_DIR` | repo `agents.d/` | Alternate agent definitions directory |
@@ -133,6 +140,53 @@ stages the Hurd Node.js tarball from `../node-hurd/dist` (or
 Policy directory files (`policy`, `secrets`) and per-cell policy files must resolve
 outside the shared workspace, so a sandbox cannot change its own policy. Secrets
 are refused unless the file mode is `0600`.
+
+### Network security postures
+
+A new workspace (a folder not yet used with hurdbox) prompts for one of three
+network postures and saves the choice under the host config directory:
+
+| Choice | Preset value | Behavior |
+|---|---|---|
+| Allow all | `allow-all` | Every outbound destination is allowed through the proxy. |
+| Default allowlist | `default-allowlist` | Default deny, with common AI provider endpoints allowed. This mirrors Docker Sandbox's `default-ai-services` bundle. |
+| Deny all | `deny-all` | Every destination is denied unless explicitly allowed by a rule. |
+
+Pressing Enter at the prompt selects `default-allowlist`. The choice is per
+canonical workspace path, stored outside the workspace so a sandbox cannot
+change it. `hurdbox policy preset [PRESET]` selects or shows it, and
+`hurdbox policy list` shows the workspace preset plus the rules in
+`$HURDBOX_PROXY_CONFIG/policy`. Non-interactive runs on a new workspace should
+set `HURDBOX_PROXY_POLICY` explicitly or run `hurdbox policy preset PRESET`
+first.
+
+The `default-allowlist` preset allows these hosts (patterns match the domain and
+subdomains):
+
+```text
+**.chatgpt.com
+**.oaistatic.com
+**.oaiusercontent.com
+**.openai.com
+api.anthropic.com
+api.perplexity.ai
+cdn.openaimerge.com
+chatgpt.com
+gemini.google.com
+generativelanguage.googleapis.com
+models.dev
+nanoclaw.dev
+platform.claude.com
+play.googleapis.com
+statsig.anthropic.com
+```
+
+The config policy file supports `allow HOST`, `deny HOST`, and `bundle NAME`
+lines; deny rules win over allows. Named bundles are `default-ai-services`,
+`package-managers` (PyPI, npm, Go, crates.io), and `code-hosts` (GitHub and raw
+GitHub content), so package/code access can be enabled without widening the
+default AI posture. `HURDBOX_PROXY_POLICY` overrides the preset for one cell,
+and `HURDBOX_PROXY_POLICY_FILE` replaces the config policy file for one cell.
 
 ## Security model and limitations
 

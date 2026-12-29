@@ -8,11 +8,13 @@
 # Set HURDBOX_PROXY_CONFIG to opt in to a host-side proxy configuration.
 # HURDBOX_PROXY_UPSTREAM_SCHEME defaults to https; use http for a local fixture.
 # HURDBOX_MASK_FILE is an optional host file of extra first-boot cell masks.
-# HURDBOX_PROXY_POLICY selects the proxy preset (allow-all|balanced|deny-all; default deny-all).
+# HURDBOX_PROXY_POLICY selects the proxy preset (allow-all|default-allowlist|deny-all).
+# Without it, the first run in a workspace prompts and saves its selection.
 # HURDBOX_PROXY_POLICY_FILE overrides the config-dir policy file for this cell.
 set -euo pipefail
 umask 077
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/policy.sh"
 
 vm="$REPO_ROOT/scripts/vm.sh"
 state="$SCRATCH/overlay-sandboxes"
@@ -225,11 +227,6 @@ if [[ "$action" == up ]]; then
         fail "proxy configuration must be outside the shared workspace"
     done
   fi
-  proxy_policy="${HURDBOX_PROXY_POLICY:-deny-all}"
-  case "$proxy_policy" in
-    allow-all|balanced|deny-all) ;;
-    *) fail "invalid HURDBOX_PROXY_POLICY: $proxy_policy" ;;
-  esac
   proxy_policy_file=
   if [[ -n "${HURDBOX_PROXY_POLICY_FILE:-}" ]]; then
     [[ -f "$HURDBOX_PROXY_POLICY_FILE" && -r "$HURDBOX_PROXY_POLICY_FILE" ]] ||
@@ -238,6 +235,20 @@ if [[ "$action" == up ]]; then
     outside_workspace "$proxy_policy_file" ||
       fail "per-cell policy file must be outside the shared workspace"
   fi
+  if [[ -n "${HURDBOX_PROXY_POLICY:-}" ]]; then
+    proxy_policy=$HURDBOX_PROXY_POLICY
+  elif [[ -z "$proxy_config" ]]; then
+    proxy_policy=default-allowlist
+  elif [[ -n "$proxy_policy_file" ]]; then
+    proxy_policy=$(workspace_policy_get "$proxy_config" "$workspace" || printf '%s\n' default-allowlist)
+  else
+    if ! proxy_policy=$(workspace_policy_get "$proxy_config" "$workspace"); then
+      proxy_policy=$(prompt_workspace_policy "$proxy_config" "$workspace") ||
+        fail "could not select a network policy for new workspace '$workspace'"
+    fi
+  fi
+  policy_is_preset "$proxy_policy" ||
+    fail "invalid HURDBOX_PROXY_POLICY: $proxy_policy (want allow-all, default-allowlist, or deny-all)"
   export VM_NAME="${VM_NAME:-hurdbox-$name}"
   case "$VM_NAME" in
     ''|*[!A-Za-z0-9._-]*|.*) fail "invalid VM name: $VM_NAME" ;;

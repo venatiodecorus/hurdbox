@@ -25,6 +25,7 @@ lost, fine for v0.1, revisit when an agent needs token-at-a-time streaming.
 """
 
 import argparse
+import fnmatch
 import http.client
 import os
 import re
@@ -52,14 +53,43 @@ HOP_BY_HOP = {
 SCRUB_TYPES = ("text/", "application/json", "application/xml",
                "application/javascript", "application/x-wwwjson")
 
-# The "balanced" preset: default-deny plus a curated dev/LLM allowlist.
-BALANCED_ALLOW = (
-    "api.anthropic.com", "api.openai.com", "openrouter.ai",
-    "pypi.org", "files.pythonhosted.org",
-    "registry.npmjs.org", "github.com", "codeload.github.com",
-    "objects.githubusercontent.com", "raw.githubusercontent.com",
-    "proxy.golang.org", "crates.io", "static.crates.io",
-)
+# Named allowlist bundles. The default posture mirrors Docker Sandbox's
+# default-ai-services list; package/code bundles are opt-in via "bundle NAME"
+# lines in the policy file.
+ALLOW_BUNDLES = {
+    "default-ai-services": (
+        "**.chatgpt.com",
+        "**.oaistatic.com",
+        "**.oaiusercontent.com",
+        "**.openai.com",
+        "api.anthropic.com",
+        "api.perplexity.ai",
+        "cdn.openaimerge.com",
+        "chatgpt.com",
+        "gemini.google.com",
+        "generativelanguage.googleapis.com",
+        "models.dev",
+        "nanoclaw.dev",
+        "platform.claude.com",
+        "play.googleapis.com",
+        "statsig.anthropic.com",
+    ),
+    "package-managers": (
+        "pypi.org", "files.pythonhosted.org",
+        "registry.npmjs.org", "proxy.golang.org",
+        "crates.io", "static.crates.io",
+    ),
+    "code-hosts": (
+        "github.com", "codeload.github.com",
+        "objects.githubusercontent.com", "raw.githubusercontent.com",
+    ),
+}
+
+PRESETS = {
+    "allow-all": {"default": True, "bundles": ()},
+    "default-allowlist": {"default": False, "bundles": ("default-ai-services",)},
+    "deny-all": {"default": False, "bundles": ()},
+}
 
 
 class Config:
@@ -96,8 +126,11 @@ class Config:
 
     def _load_policy(self):
         """Returns (default_allow: bool, allows: set, denies: set)."""
-        default = {"allow-all": True, "balanced": False, "deny-all": False}[self.preset]
-        allows = set(BALANCED_ALLOW) if self.preset == "balanced" else set()
+        preset = PRESETS[self.preset]
+        default = preset["default"]
+        allows = set()
+        for bundle in preset["bundles"]:
+            allows.update(ALLOW_BUNDLES[bundle])
         denies = set()
         path = self._policy_path
         if os.path.exists(path):
@@ -109,6 +142,8 @@ class Config:
                         allows.add(parts[1])
                     elif len(parts) == 2 and parts[0] == "deny":
                         denies.add(parts[1])
+                    elif len(parts) == 2 and parts[0] == "bundle" and parts[1] in ALLOW_BUNDLES:
+                        allows.update(ALLOW_BUNDLES[parts[1]])
                     elif len(parts) == 2 and parts[0] == "default" and parts[1] in ("allow", "deny"):
                         default = parts[1] == "allow"
                     elif line:
@@ -147,9 +182,28 @@ class Config:
 
     @staticmethod
     def _match(entries, host):
-        if host in entries:
-            return True
-        return any(e.startswith(".") and host.endswith(e) for e in entries)
+        host = host.lower().rstrip(".")
+        for entry in entries:
+            e = entry.lower().rstrip(".")
+            if e in ("*", "**"):
+                return True
+            if e.startswith("**."):
+                base = e[3:]
+                if host == base or host.endswith("." + base):
+                    return True
+            elif e.startswith("*."):
+                base = e[2:]
+                if host.endswith("." + base):
+                    return True
+            elif e.startswith("."):
+                if host.endswith(e):
+                    return True
+            elif "*" in e or "?" in e or "[" in e:
+                if fnmatch.fnmatchcase(host, e):
+                    return True
+            elif host == e:
+                return True
+        return False
 
     def secret_for(self, host):
         self._check()
@@ -382,8 +436,8 @@ def main():
     ap.add_argument("--config-dir",
                     default=os.environ.get("HURDBOX_CONFIG",
                                            os.path.expanduser("~/.config/hurdbox")))
-    ap.add_argument("--policy", choices=("allow-all", "balanced", "deny-all"),
-                    default="balanced")
+    ap.add_argument("--policy", choices=tuple(PRESETS),
+                    default="default-allowlist")
     ap.add_argument("--policy-file", metavar="PATH",
                     help="use PATH instead of CONFIG_DIR/policy")
     ap.add_argument("--upstream-scheme", choices=("http", "https"), default="https",

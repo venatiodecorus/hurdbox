@@ -166,6 +166,91 @@ CODE=$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PROXY_PORT2/12
 [ "$CODE" = 200 ] && ok "--policy-file overrides CONFIG_DIR/policy" \
   || nope "--policy-file overrides CONFIG_DIR/policy (got $CODE)"
 
+# 11: policy presets and named allowlist bundles
+if python3 - "$D" <<'PY_PRESETS'
+import os, sys, tempfile
+sys.path.insert(0, "proxy")
+import credproxy
+
+def config(preset, policy=""):
+    d = tempfile.mkdtemp(dir=sys.argv[1])
+    with open(os.path.join(d, "policy"), "w") as f:
+        f.write(policy)
+    return credproxy.Config(d, preset)
+
+default = config("default-allowlist")
+for host in ("api.anthropic.com", "api.openai.com", "chatgpt.com",
+             "sub.chatgpt.com", "platform.claude.com", "models.dev",
+             "generativelanguage.googleapis.com"):
+    assert default.allowed(host), host
+for host in ("example.com", "pypi.org", "github.com", "notallowed.test"):
+    assert not default.allowed(host), host
+
+assert config("allow-all").allowed("example.com")
+assert not config("deny-all").allowed("api.anthropic.com")
+assert config("deny-all", "allow api.anthropic.com\n").allowed("api.anthropic.com")
+assert config("default-allowlist", "bundle package-managers\n").allowed("pypi.org")
+assert not config("default-allowlist", "bundle package-managers\n").allowed("example.com")
+assert not config("default-allowlist", "deny api.openai.com\nallow api.openai.com\n").allowed("api.openai.com")
+PY_PRESETS
+then
+  ok "presets: default allowlist, allow-all, deny-all, and opt-in bundles"
+else
+  nope "presets: default allowlist, allow-all, deny-all, and opt-in bundles"
+fi
+
+# 12: workspace prompt saves each posture, with empty input defaulting to the allowlist
+source scripts/policy.sh
+prompt_cfg="$D/prompt-cfg"
+mkdir -p "$prompt_cfg"
+prompt_ok=1
+for entry in "1:allow-all" "2:default-allowlist" "3:deny-all"; do
+  choice=${entry%%:*}; expected=${entry#*:}
+  ws="$D/ws-$expected"
+  mkdir -p "$ws"
+  got=$(printf '%s\n' "$choice" | prompt_workspace_policy "$prompt_cfg" "$ws" 2>/dev/null) || prompt_ok=0
+  [ "$got" = "$expected" ] || prompt_ok=0
+  [ "$(workspace_policy_get "$prompt_cfg" "$ws")" = "$expected" ] || prompt_ok=0
+done
+ws="$D/ws-default"
+mkdir -p "$ws"
+got=$(printf '\n' | prompt_workspace_policy "$prompt_cfg" "$ws" 2>/dev/null) || prompt_ok=0
+[ "$got" = default-allowlist ] || prompt_ok=0
+[ "$(workspace_policy_get "$prompt_cfg" "$ws")" = default-allowlist ] || prompt_ok=0
+[ "$prompt_ok" = 1 ] && ok "workspace prompt: allow-all, default allowlist, deny-all, default choice" \
+  || nope "workspace prompt: allow-all, default allowlist, deny-all, default choice"
+
+# 13: CLI selects and shows the workspace preset
+cli_cfg="$D/cli-cfg"
+cli_ws="$D/cli-workspace"
+mkdir -p "$cli_ws"
+box="$PWD/bin/hurdbox"
+if out=$(cd "$cli_ws" && HURDBOX_CONFIG="$cli_cfg" "$box" policy preset deny-all) &&
+   grep -q "workspace policy preset set to deny-all" <<<"$out" &&
+   [ "$(workspace_policy_get "$cli_cfg" "$cli_ws")" = deny-all ] &&
+   [ "$(cd "$cli_ws" && HURDBOX_CONFIG="$cli_cfg" "$box" policy preset)" = deny-all ]; then
+  ok "CLI: policy preset sets and reports per-workspace posture"
+else
+  nope "CLI: policy preset sets and reports per-workspace posture"
+fi
+
+# 14: sandbox up invokes the workspace prompt before allocating a cell
+sandbox_cfg="$D/sandbox-cfg"
+sandbox_scratch="$D/sandbox-scratch"
+sandbox_ws="$D/sandbox-ws"
+sandbox_script="$PWD/scripts/sandbox.sh"
+mkdir -p "$sandbox_cfg" "$sandbox_ws" "$sandbox_scratch/overlay-sandboxes/sandbox-cell"
+(cd "$sandbox_ws" && printf '1\n' | SCRATCH="$sandbox_scratch" \
+        HURDBOX_PROXY_CONFIG="$sandbox_cfg" VM_NAME=prompt-check \
+        "$sandbox_script" up sandbox-cell "$sandbox_ws" \
+        >"$D/sandbox-prompt.out" 2>"$D/sandbox-prompt.err") || true
+if grep -q "already exists" "$D/sandbox-prompt.err" &&
+   [ "$(workspace_policy_get "$sandbox_cfg" "$sandbox_ws")" = allow-all ]; then
+  ok "sandbox up: new workspace prompt saves posture before cell allocation"
+else
+  nope "sandbox up: new workspace prompt saves posture before cell allocation"
+fi
+
 echo "1..$n"
 echo "# pass=$pass fail=$fail" >&2
 [ "$fail" = 0 ]

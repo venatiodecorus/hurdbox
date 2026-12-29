@@ -108,8 +108,9 @@ discards the VM. This path takes no aux disk.
 For fixture testing, set `HURDBOX_PROXY_CONFIG` to a host-side directory
 containing `policy` and a mode-0600 `secrets` file outside the workspace.
 `HURDBOX_PROXY_UPSTREAM_SCHEME=http` selects HTTP for a local dummy
-provider; HTTPS is the default. The CLI starts a loopback proxy using
-the deny-all preset and publishes its address as `HURDBOX_PROXY_URL`
+provider; HTTPS is the default. The CLI starts a loopback proxy using the
+workspace's selected preset (prompted on a new workspace, default
+`default-allowlist`) and publishes its address as `HURDBOX_PROXY_URL`
 inside `sandbox run`. Use that URL explicitly for provider requests.
 `sandbox down` stops the proxy with 9p.
 
@@ -158,16 +159,25 @@ OpenBSD `nc` on the host. The first full run passed and printed
 
 Hardening completed in this pass:
 
-- **Per-cell policy:** `HURDBOX_PROXY_POLICY` selects
-  `allow-all|balanced|deny-all` (default `deny-all`) and
+- **Per-workspace and per-cell policy:** presets are `allow-all`,
+  `default-allowlist` (default deny plus Docker Sandbox's
+  `default-ai-services` allowlist), and `deny-all`. The first run in a new
+  workspace prompts for a posture and saves it under the host config
+  directory; `hurdbox policy preset [PRESET]` selects or reports it.
+  `HURDBOX_PROXY_POLICY` overrides the preset for one cell and
   `HURDBOX_PROXY_POLICY_FILE` supplies a per-cell policy file that replaces
   `$HURDBOX_PROXY_CONFIG/policy`; `credproxy --policy-file PATH` implements
-  the override. Both the proxy config and per-cell policy file must resolve
-  outside the shared workspace, so a sandbox cannot allow itself. In
+  the override. Named allowlist bundles (`default-ai-services`,
+  `package-managers`, `code-hosts`) are opt-in via policy-file `bundle` lines
+  so package/code access stays separate from the default AI allowlist. Both
+  the proxy config and per-cell policy file must resolve outside the shared
+  workspace, so a sandbox cannot allow itself. In
   `tests/test-sandbox-egress.sh` the config-dir policy denied `127.0.0.1`
   while the per-cell policy allowed it, the proxied request succeeded with
   audit lines, and a policy file placed inside the workspace was rejected
-  before any cell/VM started.
+  before any cell/VM started. `tests/test-credproxy.sh` checks each preset,
+  the default allowlist hosts/patterns, bundle opt-in, the workspace prompt,
+  and `hurdbox policy preset`.
 - **Teardown postconditions:** service shutdown now sends TERM, escalates
   to KILL, waits and verifies the recorded PID/start-time is gone; cleanup
   checks the QEMU PID and VM state files, removes relays and keeps the cell
