@@ -16,6 +16,20 @@ umask 077
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/policy.sh"
 
+action=${1:-}
+backend=${HURDBOX_CELL:-}
+if [[ -z "$backend" && "$action" != list && "${2:-}" =~ ^[a-z0-9_-]+$ ]]; then
+  backend_file="$SCRATCH/overlay-sandboxes/$2/backend"
+  if [[ -f "$backend_file" ]]; then
+    IFS= read -r backend < "$backend_file" || backend=
+  fi
+fi
+case "${backend:-subhurd}" in
+  podman) exec bash "$REPO_ROOT/scripts/sandbox-podman.sh" "$@" ;;
+  subhurd) ;;
+  *) echo "sandbox: unknown HURDBOX_CELL: ${backend:-}" >&2; exit 2 ;;
+esac
+
 vm="$REPO_ROOT/scripts/vm.sh"
 state="$SCRATCH/overlay-sandboxes"
 base=/var/lib/subhurds
@@ -259,6 +273,7 @@ if [[ "$action" == up ]]; then
     fail "VM '$VM_NAME' is already allocated"
   netcat=$(command -v nc) || fail "OpenBSD nc is required for restricted VM networking"
   mkdir "$cell" || fail "'$name' already exists"
+  printf 'subhurd\n' >"$cell/backend"
   trap 'rc=$?; if (( rc )); then cleanup; fi; exit "$rc"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
