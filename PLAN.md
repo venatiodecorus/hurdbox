@@ -303,7 +303,7 @@ Implements the Hurdbox Phase 2/3 handoff in `../podman/stuff/hurdbox_plan.md` on
     (Pi and Linux Crush: response markers, host workspace edits, outside isolation)
   - `HURDBOX_CELL=podman tests/test-sandbox-crash.sh` -> `SANDBOX_CRASH_TEST_OK`
   - `HURDBOX_CELL=podman tests/test-sandbox-wedge.sh` -> `SANDBOX_WEDGE_TEST_OK`
-    (run failed after 31 s keepalive; down discarded unhealthy VM in 12 s)
+    (run failed after 39 s keepalive; down discarded unhealthy VM in 12 s)
   - `tests/test-sandbox-podman-cli.sh` -> `SANDBOX_PODMAN_CLI_TEST_OK` (status,
     list, run write-back, TTY enter, same-path workspace with spaces under `/tmp`,
     persisted backend auto-detection, clean down)
