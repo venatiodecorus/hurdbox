@@ -9,7 +9,10 @@ PLAN.md.
 - Local fork checkouts are configured by `scripts/env.sh` (override via env vars):
   `HURDKIT=../hurdkit` (VM images, cross toolchain), `HURD=../hurd` (Hurd fork source),
   `SUBHURD=../subhurd-fork` (subhurd toolkit and artifacts), `OVERLAYFS=../overlayfs`
-  (translator), `HKPROC=../hkproc-fork` (hardened proc). Never edit these sibling repos from here.
+  (translator), `HKPROC=../hkproc-fork` (hardened proc), `CRUSH=../crush-hurd`
+  (native Hurd Crush port), `PODMAN=../podman` and `GVISOR=../gvisor` (Podman and
+  gVisor Hurd forks used by `HURDBOX_CELL=podman`, with `HURDBOX_HURD_GO=../hurdkit-go`
+  and `HURDBOX_HURD_CC` for their Hurd cross-builds). Never edit these sibling repos from here.
 - Images: `make -C ../hurdkit packages` for the stock image; `make -C ../hurdkit hurd-vm-image`
   for the virtio image (hurdkit kernel, 9pfs, SMP) — subhurd and directory-mapping work wants
   the latter.

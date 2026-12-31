@@ -6,6 +6,7 @@
 # and the cell and its dedicated VM are torn down when the agent exits.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+export HURDBOX_CELL="${HURDBOX_CELL:-subhurd}"
 
 fail() { echo "agent: $*" >&2; exit 1; }
 usage() {

@@ -13,6 +13,7 @@ scratch=$(mktemp -d /tmp/opencode/hurdbox-egress.XXXXXX)
 export SCRATCH="$scratch" VM_NAME="$vm_name" HURDBOX_PROXY_UPSTREAM_SCHEME=http
 export HURDBOX_PROXY_CONFIG="$scratch/fixture-config"
 mkdir -p "$HURDBOX_PROXY_CONFIG" "$scratch/workspace"
+printf 'outside-workspace-sentinel\n' >"$scratch/outside-host-secret"
 
 secret='fixture-provider-token-only'
 printf '127.0.0.1=%s\n' "$secret" >"$HURDBOX_PROXY_CONFIG/secrets"
@@ -71,8 +72,11 @@ grep -F ' -N 127.0.0.1 ' "$relay_dir/9p" >/dev/null
 grep -F ' -N 127.0.0.1 ' "$relay_dir/proxy" >/dev/null
 
 printf 'host-before\n' >"$scratch/workspace/host-file"
+outside_q=$(printf '%q' "$scratch/outside-host-secret")
 timeout 25 "$box" sandbox run "$name" \
-  'set -e; cat /workspace/host-file; printf "guest-write\n" > /workspace/guest-file'
+  "set -e; test \"\$(cat /workspace/host-file)\" = host-before; \
+   test ! -e $outside_q; \
+   printf \"guest-write\\n\" > /workspace/guest-file"
 grep -Fx guest-write "$scratch/workspace/guest-file" >/dev/null
 
 rc=0

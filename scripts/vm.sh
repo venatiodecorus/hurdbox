@@ -21,7 +21,8 @@
 #   scripts/vm.sh list                              # every instance and whether it is up
 #
 # Boot settings (environment): VM_NAME (alias NAME), BASE_IMG, MODE, RAM_MB, CPU_NUM,
-# SSH_PORT, QEMU_EXTRA.
+# SSH_PORT, QEMU_EXTRA, AUX_DISK_SIZE_GB, AUX_REUSE, AUX_IMG. The aux image defaults
+# to the instance directory so separate VMs never share an ext2 store.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/env.sh"
 
@@ -51,6 +52,9 @@ mkdir -p "$IDIR"
 PIDFILE="$IDIR/vm.pid" TMPIMG="$IDIR/vm.snapshot.qcow2"
 SERIAL_LOG="$IDIR/vm-serial.log" MONITOR="$IDIR/vm-monitor.sock"
 PORT_FILE="$IDIR/vm.port" META_FILE="$IDIR/vm.meta"
+AUX_IMG="${AUX_IMG:-$IDIR/vm.aux.qcow2}"
+AUX_DISK_SIZE_GB="${AUX_DISK_SIZE_GB:-}"
+AUX_REUSE="${AUX_REUSE:-0}"
 
 # SSH port: explicit SSH_PORT wins; the default instance uses 3350; named instances derive
 # a stable port from their name so separate shells (and make targets) agree without any
@@ -91,12 +95,17 @@ case "$cmd" in
     fi
     if [ ! -f "$BASE_IMG" ]; then echo "vm: missing image $BASE_IMG" >&2; exit 1; fi
     rm -f "$PIDFILE" "$MONITOR"
+    if [ -z "$AUX_DISK_SIZE_GB" ] && [ "$AUX_IMG" = "$IDIR/vm.aux.qcow2" ]; then
+      rm -f "$AUX_IMG"
+    fi
     printf '%s\n' "$SSH_PORT" > "$PORT_FILE"
-    printf 'BASE_IMG=%s\nMODE=%s\nRAM_MB=%s\nCPU_NUM=%s\n' "$BASE_IMG" "$MODE" "$RAM_MB" "$CPU_NUM" > "$META_FILE"
+    printf 'BASE_IMG=%s\nMODE=%s\nRAM_MB=%s\nCPU_NUM=%s\nAUX_DISK_SIZE_GB=%s\n' \
+        "$BASE_IMG" "$MODE" "$RAM_MB" "$CPU_NUM" "$AUX_DISK_SIZE_GB" > "$META_FILE"
     # env(1) so an unset QEMU_EXTRA simply adds no argument.
     env NAME="$VM_NAME" SSH_PORT="$SSH_PORT" SSH_HOST="$SSH_HOST" BASE_IMG="$BASE_IMG" \
         RAM_MB="$RAM_MB" CPU_NUM="$CPU_NUM" TMPIMG="$TMPIMG" PIDFILE="$PIDFILE" \
         SERIAL_LOG="$SERIAL_LOG" MONITOR="$MONITOR" DAEMONIZE=1 WAIT_SSH="${WAIT_SSH:-12m}" \
+        AUX_IMG="$AUX_IMG" AUX_DISK_SIZE_GB="$AUX_DISK_SIZE_GB" AUX_REUSE="$AUX_REUSE" \
         ${QEMU_EXTRA:+QEMU_EXTRA="$QEMU_EXTRA"} "$HURDKIT/scripts/hurd_vm.sh" "$MODE"
     ;;
   down)
@@ -116,6 +125,7 @@ case "$cmd" in
       fi
     fi
     rm -f "$TMPIMG" "$PIDFILE" "$MONITOR" "$PORT_FILE" "$META_FILE"
+    [ "$AUX_IMG" = "$IDIR/vm.aux.qcow2" ] && rm -f "$AUX_IMG"
     # Drop the now-empty instance dir for named instances; the default lives in $SCRATCH itself.
     [ "$VM_NAME" != "hurdbox" ] && rmdir "$IDIR" 2>/dev/null || true
     echo "vm: down (name $VM_NAME, port $SSH_PORT)"
