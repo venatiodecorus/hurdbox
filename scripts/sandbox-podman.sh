@@ -11,6 +11,10 @@
 # HURDBOX_PROXY_POLICY selects the proxy preset (allow-all|default-allowlist|deny-all).
 # Without it, the first run in a workspace prompts and saves its selection.
 # HURDBOX_PROXY_POLICY_FILE overrides the config-dir policy file for this cell.
+# Set HURDBOX_PODMAN_AUX_DISK_GB=<GB> to attach an ext2 aux disk for the
+# Podman graphroot and staged agents (/opt/hurdbox); default uses the VM root.
+# HURDBOX_PODMAN_MIN_FREE_MB (default 256) fails preflight below that free space;
+# HURDBOX_PODMAN_WARN_FREE_MB (default 512) warns below it.
 # Cell backend: Podman Hurd container inside the dedicated Hurd VM.
 set -euo pipefail
 umask 077
@@ -21,8 +25,36 @@ vm="$REPO_ROOT/scripts/vm.sh"
 state="$SCRATCH/overlay-sandboxes"
 
 fail() { echo "sandbox: $*" >&2; exit 1; }
-usage() { sed -n '2,12s/^# //p' "$0" >&2; exit 2; }
+usage() { sed -n '2,18s/^# //p' "$0" >&2; exit 2; }
 guest() { timeout 60 "$vm" run "$@" </dev/null; }
+
+check_podman_space() {
+  local free_mb min_free_mb="${HURDBOX_PODMAN_MIN_FREE_MB:-256}"
+  local warn_free_mb="${HURDBOX_PODMAN_WARN_FREE_MB:-512}"
+  [[ "$min_free_mb" =~ ^[1-9][0-9]*$ ]] ||
+    fail "HURDBOX_PODMAN_MIN_FREE_MB must be a positive integer: $min_free_mb"
+  [[ "$warn_free_mb" =~ ^[1-9][0-9]*$ ]] ||
+    fail "HURDBOX_PODMAN_WARN_FREE_MB must be a positive integer: $warn_free_mb"
+  free_mb=$(guest "df -Pk /opt/hurdbox | awk 'NR==2 {print int(\$4/1024)}'") ||
+    fail "could not check free space on /opt/hurdbox"
+  [[ "$free_mb" =~ ^[0-9]+$ ]] ||
+    fail "could not parse free space on /opt/hurdbox: '$free_mb'"
+  if (( free_mb < min_free_mb )); then
+    fail "podman preflight: ${free_mb} MB free on /opt/hurdbox, below required ${min_free_mb} MB (use HURDBOX_PODMAN_AUX_DISK_GB=<GB> or a smaller image)"
+  fi
+  if (( free_mb < warn_free_mb )); then
+    echo "sandbox: warning: ${free_mb} MB free on /opt/hurdbox (< ${warn_free_mb} MB); container start may exhaust disk" >&2
+  fi
+}
+
+reset_podman_storage() {
+  guest "set -e
+    timeout 20 /usr/local/bin/podman rm -f cell >/dev/null 2>&1 || true
+    timeout 30 /usr/local/bin/podman system reset -f >/tmp/hurdbox-reset.log 2>&1
+    for dir in /opt/hurdbox/podman-storage/vfs/dir/*; do
+      test ! -e "\$dir" || { echo "sandbox: orphaned vfs clone: \$dir" >&2; exit 1; }
+    done"
+}
 
 process_info() {
   local stat
@@ -106,7 +138,7 @@ cleanup() {
         rc=1
       fi
     fi
-    for f in vm.pid vm.monitor.sock vm.snapshot.qcow2 vm.port vm.meta; do
+    for f in vm.pid vm.monitor.sock vm.snapshot.qcow2 vm.aux.qcow2 vm.port vm.meta; do
       if [[ -e "$vm_state_dir/$f" ]]; then
         echo "sandbox: VM state file remains: $vm_state_dir/$f" >&2
         rc=1
@@ -224,6 +256,10 @@ if [[ "$action" == up ]]; then
       [[ -n "$line" ]] && mask_paths+=("$line")
     done <"$HURDBOX_MASK_FILE"
   fi
+  aux_gb="${HURDBOX_PODMAN_AUX_DISK_GB:-}"
+  if [[ -n "$aux_gb" && ! "$aux_gb" =~ ^[1-9][0-9]*$ ]]; then
+    fail "HURDBOX_PODMAN_AUX_DISK_GB must be a positive integer: $aux_gb"
+  fi
   export VM_NAME="${VM_NAME:-hurdbox-$name}"
   case "$VM_NAME" in
     ''|*[!A-Za-z0-9._-]*|.*) fail "invalid VM name: $VM_NAME" ;;
@@ -261,8 +297,17 @@ if [[ "$action" == up ]]; then
 
   export BASE_IMG="${BASE_IMG:-$HURDKIT/img/hurd.vm.qcow2}" CPU_NUM="${CPU_NUM:-2}"
   touch "$cell/owns-vm"
-  AUX_DISK_SIZE_GB= HOSTFWDS= QEMU_EXTRA="$net_options" "$vm" up </dev/null 9>&-
+  AUX_DISK_SIZE_GB="$aux_gb" AUX_REUSE=0 AUX_IMG="$vm_state/vm.aux.qcow2" \
+    HOSTFWDS= QEMU_EXTRA="$net_options" "$vm" up </dev/null 9>&-
   printf '%s %s\n' "$VM_NAME" "$(cat "$vm_state/vm.port")" >"$cell/vm"
+
+  if [[ -n "$aux_gb" ]]; then
+    guest "set -e
+      mkdir -p /opt/hurdbox
+      settrans -ca /opt/hurdbox /hurd/ext2fs /dev/wd1 >/tmp/hurdbox-aux.log 2>&1 </dev/null
+      test \"\$(df -Pk /opt/hurdbox | awk 'NR==2 {print \$1}')\" = /dev/wd1" ||
+      { guest 'cat /tmp/hurdbox-aux.log 2>&1 || true' >&2 || true; fail "could not mount Podman aux disk at /opt/hurdbox"; }
+  fi
 
   image_ref=$(bash "$REPO_ROOT/scripts/deploy-podman.sh" 2>"$cell/deploy.log") ||
     { cat "$cell/deploy.log" >&2; fail "podman deploy failed"; }
@@ -274,6 +319,7 @@ if [[ "$action" == up ]]; then
     bash "$HURDBOX_PRE_CELL_HOOK" "$vm" "${HURDBOX_STAGE_DIR:?}" >&2 ||
       fail "pre-cell hook failed"
   fi
+  check_podman_space
 
   mount_q=$(printf '%q' "$mountpoint")
   mount_cmd="set -e
@@ -303,6 +349,7 @@ if [[ "$action" == up ]]; then
       --workdir $mount_q -v $vol_q -v $agent_q $img_q /bin/sleep 2147483647"
   if ! timeout 180 "$vm" run "$start_cmd" </dev/null >"$cell/container.id" 2>&1; then
     cat "$cell/container.id" >&2
+    reset_podman_storage || echo "sandbox: podman storage cleanup failed for '$name'" >&2
     fail "podman container start failed for '$name'"
   fi
   status=
@@ -311,8 +358,10 @@ if [[ "$action" == up ]]; then
     [[ "$status" == running ]] && break
     sleep 0.5
   done
-  [[ "$status" == running ]] ||
+  if [[ "$status" != running ]]; then
+    reset_podman_storage || echo "sandbox: podman storage cleanup failed for '$name'" >&2
     fail "podman container for '$name' is not running (status '$status')"
+  fi
 
   if (( ${#mask_paths[@]} )); then
     mask_script=
@@ -390,6 +439,9 @@ case "$action" in
             echo 'sandbox: podman containers remain after rm' >&2
             exit 1
           fi" || rc=$?
+        if (( rc == 0 )); then
+          reset_podman_storage || rc=$?
+        fi
       else
         echo "sandbox: VM for $name is not responding; discarding its state" >&2
       fi

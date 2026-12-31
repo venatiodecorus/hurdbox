@@ -11,6 +11,8 @@
 #   HURDBOX_HURD_CC              x86_64-gnu cross gcc (default ~/opt/x86_64-gnu/bin/x86_64-gnu-gcc)
 #   PODMAN / GVISOR              sibling fork checkouts (default ../podman, ../gvisor)
 #   HURDBOX_GVISOR_REF           gVisor branch/ref to stage (default hurdbox-cell)
+#   HURDBOX_PODMAN_MIN_FREE_MB   fail below this free MB on /opt/hurdbox (default 256)
+#   HURDBOX_PODMAN_WARN_FREE_MB  warn below this free MB on /opt/hurdbox (default 512)
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
@@ -79,11 +81,20 @@ fi
 [[ -f "$image_tar" ]] ||
   { echo "deploy-podman: agent image tar not found (set HURDBOX_PODMAN_IMAGE_TAR): $image_tar" >&2; exit 1; }
 
+min_free_mb="${HURDBOX_PODMAN_MIN_FREE_MB:-256}"
+warn_free_mb="${HURDBOX_PODMAN_WARN_FREE_MB:-512}"
+[[ "$min_free_mb" =~ ^[1-9][0-9]*$ ]] ||
+  { echo "deploy-podman: HURDBOX_PODMAN_MIN_FREE_MB must be a positive integer: $min_free_mb" >&2; exit 1; }
+[[ "$warn_free_mb" =~ ^[1-9][0-9]*$ ]] ||
+  { echo "deploy-podman: HURDBOX_PODMAN_WARN_FREE_MB must be a positive integer: $warn_free_mb" >&2; exit 1; }
+
 cat >"$staging/install.sh" <<'INSTALL'
 #!/bin/sh
 set -e
+min_free_mb=$1
+warn_free_mb=$2
 mkdir -p /usr/local/bin /usr/local/libexec/podman /usr/libexec/podman \
-  /etc/containers /run/podman-storage /run/podman-runroot /opt/hurdbox/agents
+  /etc/containers /run/podman-runroot /opt/hurdbox/podman-storage /opt/hurdbox/agents
 tar -xzf /tmp/hurdbox-podman-stage.tgz -C /usr/local/bin
 install -m 0755 /tmp/hurdbox-conmon-hurd /usr/local/libexec/podman/conmon
 install -m 0755 /tmp/hurdbox-catatonit /usr/local/libexec/podman/catatonit
@@ -92,27 +103,41 @@ install -m 0755 /tmp/hurdbox-podman /usr/local/bin/podman
 cat > /etc/containers/storage.conf <<'EOF'
 [storage]
 driver = "vfs"
-graphroot = "/run/podman-storage"
+graphroot = "/opt/hurdbox/podman-storage"
 runroot = "/run/podman-runroot"
 EOF
 cat > /etc/containers/policy.json <<'EOF'
 {"default":[{"type":"insecureAcceptAnything"}]}
 EOF
-/usr/local/bin/podman load -i /tmp/hurdbox-agent-image.tar >/tmp/hurdbox-load.log 2>&1
+/usr/local/bin/podman load -i /opt/hurdbox/agent-image.tar >/tmp/hurdbox-load.log 2>&1
 ref=$(sed -n 's/^Loaded image: //p' /tmp/hurdbox-load.log | tail -1)
 test -n "$ref" || { cat /tmp/hurdbox-load.log >&2; exit 1; }
 printf '%s\n' "$ref" > /tmp/hurdbox-image-ref
 rm -f /tmp/hurdbox-podman-stage.tgz /tmp/hurdbox-conmon-hurd \
-  /tmp/hurdbox-catatonit /tmp/hurdbox-podman /tmp/hurdbox-agent-image.tar
+  /tmp/hurdbox-catatonit /tmp/hurdbox-podman /opt/hurdbox/agent-image.tar
 /usr/local/bin/podman version >/dev/null
+free_mb=$(df -Pk /opt/hurdbox | awk 'NR==2 {print int($4/1024)}')
+case "$free_mb" in
+  ''|*[!0-9]*)
+    echo "hurdbox-deploy: could not determine free space on /opt/hurdbox" >&2
+    exit 1 ;;
+esac
+if [ "$free_mb" -lt "$min_free_mb" ]; then
+  echo "hurdbox-deploy: ERROR: ${free_mb} MB free on /opt/hurdbox, below required ${min_free_mb} MB (use HURDBOX_PODMAN_AUX_DISK_GB=<GB> or a smaller image)" >&2
+  exit 1
+fi
+if [ "$free_mb" -lt "$warn_free_mb" ]; then
+  echo "hurdbox-deploy: WARNING: ${free_mb} MB free on /opt/hurdbox (< ${warn_free_mb} MB); container start may run out of disk" >&2
+fi
 echo "$ref"
 INSTALL
 chmod 755 "$staging/install.sh"
 
+timeout 20 "$vm" run 'mkdir -p /opt/hurdbox' </dev/null
 timeout 120 "$vm" put "$stage" /tmp/hurdbox-podman-stage.tgz
 timeout 120 "$vm" put "$artifact_dir/conmon-hurd" /tmp/hurdbox-conmon-hurd
 timeout 120 "$vm" put "$artifact_dir/podman" /tmp/hurdbox-podman
 timeout 60 "$vm" put "$artifact_dir/catatonit" /tmp/hurdbox-catatonit
-timeout 300 "$vm" put "$image_tar" /tmp/hurdbox-agent-image.tar
+timeout 600 "$vm" put "$image_tar" /opt/hurdbox/agent-image.tar
 timeout 60 "$vm" put "$staging/install.sh" /tmp/hurdbox-podman-install.sh
-timeout 300 "$vm" run 'set -e; sh /tmp/hurdbox-podman-install.sh' </dev/null
+timeout 300 "$vm" run "set -e; sh /tmp/hurdbox-podman-install.sh $min_free_mb $warn_free_mb" </dev/null

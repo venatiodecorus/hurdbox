@@ -8,7 +8,7 @@ VM      := scripts/vm.sh
 
 .DEFAULT_GOAL := help
 .DELETE_ON_ERROR:
-.PHONY: help vm-up vm-down vm-status vm-list vm-run vm-ssh vm-deploy-subhurd agent-image test-proxy test-sandbox-egress test-sandbox-podman-cli test-sandbox-crash test-sandbox-wedge test-agent test-agents test-podman-egress test-podman-cli test-podman-agent test-podman-agents test-podman-crash test-podman-wedge test-podman
+.PHONY: help vm-up vm-down vm-status vm-list vm-run vm-ssh vm-deploy-subhurd agent-image test-proxy test-sandbox-egress test-sandbox-podman-cli test-sandbox-crash test-sandbox-wedge test-agent test-agents test-podman-egress test-podman-cli test-podman-agent test-podman-agents test-podman-crash test-podman-wedge test-podman-capacity test-podman
 
 help: ## show this help
 	@sed -n 's/^\([a-zA-Z0-9_-]*\):[^#]*##[[:space:]]*/\1: /p' $(MAKEFILE_LIST) | column -t -s:
@@ -75,6 +75,9 @@ test-podman-crash: ## verify Podman cell cleanup after a dead sandbox VM
 
 test-podman-wedge: ## verify Podman keepalive timeout and cleanup after a frozen VM
 	HURDBOX_CELL=podman bash tests/test-sandbox-wedge.sh
+
+test-podman-capacity: ## verify Podman space preflight, orphan cleanup and aux-disk large image
+	bash tests/test-sandbox-podman-capacity.sh
 
 test-podman: test-podman-egress test-podman-cli test-podman-agent test-podman-agents test-podman-crash test-podman-wedge ## run the Podman backend matrix
 	@true

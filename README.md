@@ -141,6 +141,9 @@ hurdbox sandbox down mycell
 # Linux-agent runs in a Podman cell:
 HURDBOX_CELL=podman hurdbox pi
 HURDBOX_CELL=podman hurdbox crush
+
+# Larger images or staged agents: attach a per-cell 2 GB ext2 aux disk.
+HURDBOX_CELL=podman HURDBOX_PODMAN_AUX_DISK_GB=2 hurdbox sandbox up mycell /path/to/project
 ```
 
 A Podman cell uses the same host credential proxy, workspace 9p export, restricted
@@ -163,9 +166,49 @@ make agent-image          # image/agent/Dockerfile -> $HURDBOX_PODMAN_CACHE/agen
 
 `deploy-podman.sh` will invoke `scripts/build-agent-image.sh` if the cached tar is
 missing and Docker is available. The minified image fits the 3 GB `hurd.vm.qcow2`
-root with the current tests (about 400 MB free after staging Linux Crush); larger
-images should use an aux disk or a reset throwaway VM. Podman storage is `vfs`
-under `/run/podman-storage` (rootful, experimental).
+root with the current tests (about 400 MB free after staging Linux Crush), and
+`vfs` storage lives under `/opt/hurdbox/podman-storage` (rootful, experimental).
+Podman deployment and `sandbox up` check free space on `/opt/hurdbox` after the
+image load and staged-agent hook: below `HURDBOX_PODMAN_MIN_FREE_MB` (default 256)
+the cell fails with a clear preflight error, and below `HURDBOX_PODMAN_WARN_FREE_MB`
+(default 512) it warns. Failed container starts reset Podman storage, and `sandbox
+down` resets it after removing the cell container so untracked `vfs/dir/<id>`
+clones do not linger in the disposable VM.
+
+For larger images or staged agents, set `HURDBOX_PODMAN_AUX_DISK_GB=<GB>`:
+`scripts/vm.sh` attaches a per-instance ext2 aux disk (`/dev/wd1`) and
+`sandbox-podman.sh` mounts it at `/opt/hurdbox`, so the temporary image tar,
+graphroot, and `/opt/hurdbox/agents` all live on the aux disk rather than the
+3 GB VM root. The aux qcow2 is scoped to the cell's VM instance and removed on
+down. On a throwaway VM (for example after a manual experiment fills the root),
+recover with `/usr/local/bin/podman system reset -f`; never run that against a
+shared base image.
+
+#### Podman cell feature contract
+
+Hurdbox's v1 Podman cell contract is **one rootful container per disposable
+Hurd VM with `vfs` storage**. Multi-container pods and per-container resource
+or network isolation are not part of this contract. Unsupported options fail
+early with clear errors instead of being silently ignored.
+
+| Feature | Hurd Podman cell status |
+| --- | --- |
+| Privilege | Rootful only; rootless mode is rejected (`run podman as root`) |
+| Storage | `vfs` only (copy under graphroot; no overlay/btrfs; no persistence across cell VMs) |
+| Image loading | Preloaded Linux agent image via `podman load` |
+| Networking | `--network=host` or `--network=none` only; no bridge/pasta/network namespaces |
+| Port publishing | `-p` / `-P` (`--publish-all`) rejected at spec validation |
+| cgroups / resource limits | Cgroups disabled; CPU/memory/pids/blkio/cgroup-conf/cgroup-parent flags rejected; VM is the resource boundary via `CPU_NUM`, `RAM_MB`, and `HURDBOX_PODMAN_AUX_DISK_GB` |
+| Seccomp | Unconfined; no libseccomp; VM + gVisor machtrap is the boundary; only `seccomp=unconfined` accepted |
+| Checkpoint / restore | Unsupported; fail fast with a clear Hurd error |
+| Multi-container pods / kube | Single-container cell contract; pods are not relied on for isolation or resources |
+| Supervision | `podman stats` uses runsc sentry accounting; `podman top` returns unsupported; `podman exec`/attach use `conmon-hurd`/runsc |
+
+Decision (issue #2): resource limits, port publishing, checkpoint/restore,
+rootless/non-vfs storage, and full supervision parity are **out of scope for
+v1**; deferred work is tracked in `venatiodecorus/podman` issues #5, #7, #4,
+#6, and #3 respectively. The VM boundary (QEMU `restrict=on`, per-cell throwaway
+VM, `CPU_NUM`/`RAM_MB`/aux disk) is the isolation and resource boundary.
 
 ### Available agents
 
@@ -216,6 +259,9 @@ harnesses:
 | `HURDBOX_PODMAN_ARTIFACT_DIR` | cache `artifacts/` | Override directory with `podman`, `conmon-hurd`, `catatonit` |
 | `HURDBOX_PODMAN_STAGE_TGZ` | cache `gvisor-stage.tgz` | Override gVisor stage tarball |
 | `HURDBOX_PODMAN_IMAGE_TAR` | cache `agent-image.tar` | Override preloaded Linux agent image tar |
+| `HURDBOX_PODMAN_AUX_DISK_GB` | unset | Optional ext2 aux disk size for Podman cells (mounted at `/opt/hurdbox`) |
+| `HURDBOX_PODMAN_MIN_FREE_MB` | `256` | Podman preflight fails below this free MB on `/opt/hurdbox` |
+| `HURDBOX_PODMAN_WARN_FREE_MB` | `512` | Podman preflight warns below this free MB on `/opt/hurdbox` |
 | `HURDBOX_GVISOR_REF` | `hurdbox-cell` | gVisor branch/ref staged by `deploy-podman.sh` |
 | `HURDBOX_CRUSH_LINUX_BIN` | `/usr/bin/crush` | Linux Crush binary staged into Podman cells |
 | `SCRATCH` | `/tmp/opencode/hurdbox` | Throwaway VM/staging state |
@@ -305,6 +351,7 @@ make test-sandbox-wedge   # keepalive timeout and cleanup after a frozen VM
 # Podman backend matrix (builds/stages artifacts on first use; needs Docker image):
 make test-podman          # egress + CLI + fixture agent + Pi/Crush + crash + wedge
 make test-podman-agents   # just the real Pi and Crush runs in Podman cells
+make test-podman-capacity # preflight thresholds, failed-start/down cleanup, large-image aux disk
 ```
 
 The existing `HURDBOX_CELL=podman make test-sandbox-egress` (and likewise

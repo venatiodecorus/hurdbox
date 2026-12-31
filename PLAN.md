@@ -289,6 +289,25 @@ Implements the Hurdbox Phase 2/3 handoff in `../podman/stuff/hurdbox_plan.md` on
 - `agents.d/pi.sh` and `agents.d/crush.sh` preserve Hurd runtimes for subhurd cells
   and stage Linux Pi modules / Linux Crush for Podman cells; `scripts/agent.sh`
   exports `HURDBOX_CELL`. `HURDBOX_CRUSH_LINUX_BIN` overrides the Linux Crush path.
+- Capacity handling: `scripts/vm.sh` scopes aux qcow2 images to the VM instance
+  and cleans them on down; `scripts/sandbox-podman.sh` supports
+  `HURDBOX_PODMAN_AUX_DISK_GB=<GB>` (mounted at `/opt/hurdbox` for the image tar,
+  vfs graphroot, and staged agents), checks `/opt/hurdbox` free space after image
+  load/staging with `HURDBOX_PODMAN_MIN_FREE_MB`/`HURDBOX_PODMAN_WARN_FREE_MB`
+  (defaults 256/512 MB), and resets Podman storage after failed starts and down so
+  untracked `vfs/dir/<id>` clones do not accumulate.
+- Feature contract (issue #2): the v1 Hurdbox Podman cell is a single-container,
+  rootful, `vfs`-only disposable VM. Supported networking is `--network=host`
+  or `--network=none`; cgroups/resource limits, port publishing, checkpoint/
+  restore, rootless/non-vfs storage, and full stats/top/exec parity are out of
+  scope for v1 and documented in the README feature matrix. Unsupported options
+  fail early at Hurd spec validation/checkpoint/rootless guards, with tests in
+  `pkg/specgen/platform_validate_hurd_test.go` and
+  `libpod/container_checkpoint_hurd_test.go`. Deferred follow-ups:
+  `venatiodecorus/podman` issues #5 (cgroups/resource limits), #4 (checkpoint/
+  restore), #7 (port publishing/network namespaces), #6 (rootless/non-vfs
+  storage), and #3 (stats/top/exec supervision parity). VM-level controls are
+  `CPU_NUM`, `RAM_MB`, and `HURDBOX_PODMAN_AUX_DISK_GB`.
 - Sibling-fork fixes required by the backend: Podman Hurd clears the inherited
   generic runtime-tools seccomp profile (it omitted `preadv2`/`pwritev2` and there
   is no libseccomp on Hurd); gVisor Hurd enables best-effort gofer `Flush` on
@@ -307,12 +326,15 @@ Implements the Hurdbox Phase 2/3 handoff in `../podman/stuff/hurdbox_plan.md` on
   - `tests/test-sandbox-podman-cli.sh` -> `SANDBOX_PODMAN_CLI_TEST_OK` (status,
     list, run write-back, TTY enter, same-path workspace with spaces under `/tmp`,
     persisted backend auto-detection, clean down)
+  - `tests/test-sandbox-podman-capacity.sh` -> `SANDBOX_PODMAN_CAPACITY_TEST_OK`
+    (preflight fail/warn thresholds, failed-start storage reset, down removal of
+    an untracked vfs clone, and a larger-than-minimal image on a 2 GB aux disk)
 - Residual limitations: Hurd 9pfs `ftruncate` to nonzero length truncates to zero
   (ancillary #50; keep agent state on tmpfs), Podman cells are rootful/vfs with no
   cgroups/checkpoint/port publishing, Hurd keepalive timers remain no-ops, the
   gVisor base export stays pinned until the Hurd branch is rebased, and the 3 GB
-  VM root is tight when staging Crush plus the image (about 400 MB free; use an
-  aux disk for larger images).
+  VM root is tight when staging Crush plus the image (about 400 MB free without
+  an aux disk; set `HURDBOX_PODMAN_AUX_DISK_GB` for larger images).
 
 ## Definition of done (v0.1)
 
