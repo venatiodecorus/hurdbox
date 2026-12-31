@@ -23,12 +23,12 @@ func TestNewCellAssignsIDAndDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := NewManager(scratch, configStore, cells, events.NewRing(8), state.NewPortAllocator(), Environment{})
-	cell, err := manager.newCell(api.CreateCellRequest{Name: "demo", Kind: state.KindManual,
+	cell, err := manager.newCell(api.CreateCellRequest{Name: "demo", Kind: state.KindManual, Agent: "fixture",
 		Workspace: t.TempDir(), Backend: state.BackendSubhurd, Policy: "deny-all"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cell.ID != "demo" || cell.Name != "demo" || cell.CreatedAt.IsZero() {
+	if cell.ID != "demo" || cell.Name != "demo" || cell.Agent != "fixture" || cell.CreatedAt.IsZero() {
 		t.Fatalf("cell identity = %+v", cell)
 	}
 	if cell.Resources.CPUNum != 2 || cell.Resources.RAMMB != 4096 || cell.Mountpoint != "/workspace" {

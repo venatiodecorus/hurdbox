@@ -37,6 +37,7 @@ type Cell struct {
 	ID             string            `json:"id"`
 	Name           string            `json:"name"`
 	Kind           Kind              `json:"kind"`
+	Agent          string            `json:"agent,omitempty"`
 	CreatedAt      time.Time         `json:"created_at"`
 	Backend        Backend           `json:"backend"`
 	Workspace      string            `json:"workspace"`

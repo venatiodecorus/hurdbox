@@ -45,7 +45,7 @@ while time.time() < deadline:
         if b"No cells" in out and not created:
             os.write(fd, b"c")
             time.sleep(0.2)
-            os.write(fd, b"\t" * 6)
+            os.write(fd, b"\t" * 7)
             os.write(fd, b"\r")  # enter on the last field submits the form
             created = True
         cell_dirs = glob.glob(os.path.join(os.environ["SCRATCH"], "state", "cells", "*"))
@@ -53,7 +53,8 @@ while time.time() < deadline:
         for cell_dir in cell_dirs:
             try:
                 with open(os.path.join(cell_dir, "meta.json")) as f:
-                    ready_cell = ready_cell or json.load(f).get("state") == "ready"
+                    meta = json.load(f)
+                    ready_cell = (meta.get("state") == "ready" and meta.get("agent") == "pi") or ready_cell
             except (OSError, json.JSONDecodeError):
                 pass
         if created and not removed and ready_cell:

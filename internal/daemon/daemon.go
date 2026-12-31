@@ -180,6 +180,10 @@ func (d *Daemon) cellsCollection(w http.ResponseWriter, r *http.Request) {
 			d.error(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
+		if err := d.enrichCellAgent(&request); err != nil {
+			d.error(w, http.StatusBadRequest, "invalid_agent", err.Error())
+			return
+		}
 		ctx, cancel := context.WithTimeout(d.runCtx, 15*time.Minute)
 		defer cancel()
 		cell, err := d.lifecycle.Up(ctx, request)

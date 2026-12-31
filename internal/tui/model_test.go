@@ -38,6 +38,16 @@ func TestModelCellLifecycleViewsAndForm(t *testing.T) {
 	}
 }
 
+func TestCellListDownArrowDoesNotPanic(t *testing.T) {
+	model := NewModel(nil)
+	model.cells = []state.Cell{{ID: "demo", Name: "demo", State: state.StateReady}}
+	model, _ = model.key(tea.KeyMsg{Type: tea.KeyDown})
+	if model.selected[tabCells] != 0 {
+		t.Fatalf("selection = %d", model.selected[tabCells])
+	}
+	_ = model.View()
+}
+
 func TestModelTabsRunsPolicySecretsAndLogTail(t *testing.T) {
 	model := NewModel(nil)
 	model.runs = []api.Run{{ID: "run1", Agent: "fixture", CellID: "agent-fixture-run1", State: "running", CreatedAt: time.Now()}}
@@ -66,13 +76,36 @@ func updateModel(t *testing.T, model Model, message tea.Msg) Model {
 	return updated.(Model)
 }
 
+func TestCellEnterLaunchesAndAttachesAgent(t *testing.T) {
+	stub := &stubAPI{}
+	model := NewModel(stub)
+	model.cells = []state.Cell{{ID: "demo", Name: "demo", Agent: "pi", State: state.StateReady,
+		Backend: state.BackendSubhurd, Workspace: "/tmp/workspace", Mountpoint: "/workspace"}}
+	model, cmd := model.key(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("enter on agent cell returned no launch command")
+	}
+	message := cmd()
+	if action := message.(actionMsg); action.err != nil || action.run == nil {
+		t.Fatalf("launch result = %+v", action)
+	}
+	if stub.starts != 1 || stub.lastRun.CellID != "demo" || stub.lastRun.Agent != "pi" {
+		t.Fatalf("start count=%d request=%+v", stub.starts, stub.lastRun)
+	}
+	model.runs = []api.Run{{ID: "run-test", CellID: "demo", Agent: "pi", State: "running"}}
+	_, cmd = model.key(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil || stub.attaches != 1 || stub.starts != 1 {
+		t.Fatalf("attach count=%d starts=%d", stub.attaches, stub.starts)
+	}
+}
+
 func TestFormSubmissionCallsDaemon(t *testing.T) {
 	stub := &stubAPI{}
 	model := NewModel(stub)
 	model.config = config.Default()
 	model.revision = 1
-	model.form = newCellForm(model.config, "/tmp/workspace")
-	for range 6 {
+	model.form = newCellForm(model.config, "/tmp/workspace", nil)
+	for range 7 {
 		model, _ = model.key(tea.KeyMsg{Type: tea.KeyTab})
 	}
 	model, cmd := model.key(tea.KeyMsg{Type: tea.KeyEnter})
@@ -106,8 +139,11 @@ func TestAddRecent(t *testing.T) {
 }
 
 type stubAPI struct {
-	saved int
-	ups   int
+	saved    int
+	ups      int
+	starts   int
+	attaches int
+	lastRun  api.RunRequest
 }
 
 func (s *stubAPI) Status() (api.Status, error)  { return api.Status{}, nil }
@@ -116,11 +152,18 @@ func (s *stubAPI) Up(api.CreateCellRequest) (state.Cell, error) {
 	s.ups++
 	return state.Cell{Name: "cell-test"}, nil
 }
-func (s *stubAPI) Down(string) error                                     { return nil }
-func (s *stubAPI) Agents() ([]agent.Info, error)                         { return nil, nil }
-func (s *stubAPI) Runs() ([]api.Run, error)                              { return nil, nil }
-func (s *stubAPI) StartRun(api.RunRequest) (api.Run, error)              { return api.Run{}, nil }
-func (s *stubAPI) AttachRun(string) (*client.Session, error)             { return nil, nil }
+func (s *stubAPI) Down(string) error             { return nil }
+func (s *stubAPI) Agents() ([]agent.Info, error) { return nil, nil }
+func (s *stubAPI) Runs() ([]api.Run, error)      { return nil, nil }
+func (s *stubAPI) StartRun(request api.RunRequest) (api.Run, error) {
+	s.starts++
+	s.lastRun = request
+	return api.Run{ID: "run-test", CellID: request.CellID, Agent: request.Agent, State: "starting"}, nil
+}
+func (s *stubAPI) AttachRun(string) (*client.Session, error) {
+	s.attaches++
+	return nil, nil
+}
 func (s *stubAPI) Exec(string, api.ExecRequest) (*client.Session, error) { return nil, nil }
 func (s *stubAPI) Config() (config.Config, uint64, error)                { return config.Default(), 1, nil }
 func (s *stubAPI) SaveConfig(config.Config, uint64) (uint64, error) {

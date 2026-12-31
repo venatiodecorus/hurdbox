@@ -35,8 +35,10 @@ The end-to-end flow is verified with Pi and Crush on both backends. Linux-native
   are interrupted; cells and their logs/state remain inspectable.
 - **TUI:** bare `hurdbox` in a TTY opens cells, create-cell/resource forms,
   agents and reattachable runs, live logs/events, policy/secrets editing, and
-  recent workspaces. Interactive enter/agent attach suspends the TUI and hands
-  over the terminal, then restores it.
+  recent workspaces. Cell creation stages the selected agent (Pi by default).
+  Enter on a ready cell launches that cell's agent or reattaches to its active
+  run; `s` opens a raw shell. Interactive sessions suspend the TUI, hand over the
+  terminal, and restore it afterward.
 
 Design and implementation status: [docs/host-core-spec.md](docs/host-core-spec.md).
 New issues found during this work: [docs/host-core-issues.md](docs/host-core-issues.md).
@@ -109,7 +111,8 @@ hurdbox sandbox down mysandbox
 ```
 
 `up` defaults to the current directory mounted at `/workspace`. Useful flags:
-`--backend subhurd|podman`, `--policy PRESET`, `--policy-file PATH`,
+`--backend subhurd|podman`, `--agent NAME` (stage an agent for Enter/`agent run
+--cell`), `--policy PRESET`, `--policy-file PATH`,
 `--cpu N`, `--ram MB`, `--aux-disk-gb N`, `--mask-file PATH`, and `--json`.
 Backend and policy are persisted in the cell metadata, so later commands do not
 need the environment repeated.
@@ -251,6 +254,8 @@ make test-go-podman-wedge      # Podman frozen-VM keepalive/cleanup
 make test-go-capacity          # preflight, failed-start/reset, aux disk
 make test-go-agent             # fixture manifest/proxy/detach/reattach (subhurd)
 make test-go-podman-agent      # fixture agent on Podman
+make test-go-cell-agent        # launch/relaunch agent in existing subhurd cell
+make test-go-podman-cell-agent # launch/relaunch agent in existing Podman cell
 make test-go-agent-pi          # real Pi on subhurd
 make test-go-agent-crush       # real Crush on subhurd
 make test-go-podman-agent-pi   # real Pi on Podman

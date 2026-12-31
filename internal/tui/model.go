@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -65,6 +66,7 @@ type Model struct {
 	revision  uint64
 	secrets   []string
 	workspace string
+	agentsDir string
 	busy      string
 	message   string
 	form      *formModel
@@ -103,7 +105,7 @@ type logMsg struct {
 
 func NewModel(api API) Model {
 	ctx, cancel := context.WithCancel(context.Background())
-	return Model{api: api, ctx: ctx, cancel: cancel, config: config.Default(), workspace: currentDirectory()}
+	return Model{api: api, ctx: ctx, cancel: cancel, config: config.Default(), workspace: currentDirectory(), agentsDir: os.Getenv("HURDBOX_AGENTS_DIR")}
 }
 
 func (m Model) Init() tea.Cmd {
@@ -256,7 +258,7 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 		m.clampSelections()
 	case "c":
 		if m.tab == tabCells {
-			m.form = newCellForm(m.config, m.workspace)
+			m.form = newCellForm(m.config, m.workspace, m.agents)
 			return m, m.form.focus()
 		}
 	case "d":
@@ -299,10 +301,25 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 		if m.tab == tabCells && len(m.cells) > 0 {
 			return m, m.openLog(m.cells[m.selected[m.tab]].ID, nil)
 		}
+	case "s":
+		if m.tab == tabCells && len(m.cells) > 0 {
+			cell := m.cells[m.selected[m.tab]]
+			return m, m.attachCellShell(cell)
+		}
 	case "enter":
 		if m.tab == tabCells && len(m.cells) > 0 {
 			cell := m.cells[m.selected[m.tab]]
-			return m, m.attachCell(cell)
+			for _, run := range m.runs {
+				if run.CellID == cell.ID && (run.State == "starting" || run.State == "running") {
+					return m, m.attachRun(run.ID)
+				}
+			}
+			if cell.Agent == "" {
+				m.message = "cell has no agent; press s for a shell or create a new cell with an agent"
+				return m, nil
+			}
+			m.busy = "starting " + cell.Agent
+			return m, m.launchCellAgent(cell)
 		}
 		if m.tab == tabRuns && len(m.runs) > 0 {
 			return m, m.attachRun(m.runs[m.selected[m.tab]].ID)
@@ -327,7 +344,19 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) attachCell(cell state.Cell) tea.Cmd {
+func (m Model) launchCellAgent(cell state.Cell) tea.Cmd {
+	return func() tea.Msg {
+		run, err := m.api.StartRun(api.RunRequest{Agent: cell.Agent, CellID: cell.ID,
+			Workspace: cell.Workspace, Mountpoint: cell.Mountpoint, Backend: cell.Backend,
+			AgentsDir: m.agentsDir, TTY: true, Cols: 100, Rows: 30})
+		if err != nil {
+			return actionMsg{err: err}
+		}
+		return actionMsg{text: "agent started: " + run.Agent, run: &run}
+	}
+}
+
+func (m Model) attachCellShell(cell state.Cell) tea.Cmd {
 	session, err := m.api.Exec(cell.ID, api.ExecRequest{TTY: true, Cols: 100, Rows: 30, Workdir: cell.Mountpoint})
 	if err != nil {
 		return func() tea.Msg { return actionMsg{err: err} }
@@ -384,7 +413,7 @@ func (m Model) policyWorkspace() string {
 	return m.workspace
 }
 
-func (m Model) clampSelections() {
+func (m *Model) clampSelections() {
 	limits := [tabCount]int{len(m.cells), len(m.agents), len(m.runs), len(m.config.Workspaces), len(m.secrets), 1}
 	for tab, limit := range limits {
 		if limit == 0 {

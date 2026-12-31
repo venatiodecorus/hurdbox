@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/venatiodecorus/hurdbox/internal/agent"
 	"github.com/venatiodecorus/hurdbox/internal/api"
 	"github.com/venatiodecorus/hurdbox/internal/config"
 	"github.com/venatiodecorus/hurdbox/internal/state"
@@ -35,16 +36,31 @@ func newForm(kind string, values map[string]string, labels ...string) *formModel
 	return form
 }
 
-func newCellForm(cfg config.Config, workspace string) *formModel {
+func newCellForm(cfg config.Config, workspace string, agents []agent.Info) *formModel {
 	preset := "default-allowlist"
 	if entry, ok := cfg.Workspaces[workspace]; ok {
 		preset = entry.Preset
 	}
+	agentName := defaultAgentName(agents)
 	return newForm("cell", map[string]string{
 		"workspace": workspace, "mountpoint": cfg.Defaults.Mountpoint, "backend": cfg.Defaults.Backend,
-		"policy": preset, "cpu": strconv.Itoa(cfg.Defaults.CPUNum), "ram": strconv.Itoa(cfg.Defaults.RAMMB),
-		"aux gb": strconv.Itoa(cfg.Defaults.AuxDiskGB),
-	}, "workspace", "mountpoint", "backend", "policy", "cpu", "ram", "aux gb")
+		"policy": preset, "agent": agentName, "cpu": strconv.Itoa(cfg.Defaults.CPUNum),
+		"ram": strconv.Itoa(cfg.Defaults.RAMMB), "aux gb": strconv.Itoa(cfg.Defaults.AuxDiskGB),
+	}, "workspace", "mountpoint", "backend", "policy", "agent", "cpu", "ram", "aux gb")
+}
+
+func defaultAgentName(agents []agent.Info) string {
+	for _, info := range agents {
+		if info.Error == "" && info.Manifest.Name == "pi" {
+			return "pi"
+		}
+	}
+	for _, info := range agents {
+		if info.Error == "" {
+			return info.Manifest.Name
+		}
+	}
+	return "none"
 }
 
 func newAgentForm(agent, workspace string) *formModel {
@@ -118,6 +134,10 @@ func (m Model) submitForm(form *formModel) tea.Msg {
 		workspace := config.CanonicalPath(values["workspace"])
 		backend := values["backend"]
 		preset := values["policy"]
+		agentName := values["agent"]
+		if agentName == "none" {
+			agentName = ""
+		}
 		cfg := m.config.Clone()
 		if cfg.Workspaces == nil {
 			cfg.Workspaces = map[string]config.Workspace{}
@@ -130,13 +150,15 @@ func (m Model) submitForm(form *formModel) tea.Msg {
 			return actionMsg{err: err}
 		}
 		cell, err := m.api.Up(api.CreateCellRequest{Name: "cell-" + randomName(), Kind: state.KindManual,
+			Agent: agentName, AgentsDir: m.agentsDir,
 			Workspace: workspace, Mountpoint: values["mountpoint"], Backend: state.Backend(backend), Policy: preset,
 			Resources: state.Resources{CPUNum: parsePositive(values["cpu"], m.config.Defaults.CPUNum),
 				RAMMB: parsePositive(values["ram"], m.config.Defaults.RAMMB), AuxDiskGB: parseNonnegative(values["aux gb"])}})
 		return actionMsg{text: "cell up: " + cell.Name, err: err}
 	case "agent":
 		run, err := m.api.StartRun(api.RunRequest{Agent: form.agent, Args: strings.Fields(values["args"]),
-			Workspace: values["workspace"], Backend: state.Backend(values["backend"]), Policy: values["policy"], TTY: true, Cols: 100, Rows: 30})
+			Workspace: values["workspace"], Backend: state.Backend(values["backend"]), Policy: values["policy"],
+			AgentsDir: m.agentsDir, TTY: true, Cols: 100, Rows: 30})
 		return actionMsg{text: "agent started", err: err, run: &run}
 	case "allow", "deny":
 		cfg := m.config.Clone()

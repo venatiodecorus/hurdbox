@@ -22,6 +22,15 @@ entry has a corresponding issue in the owning fork repository.
 - Noninteractive agent runs use pipes instead of a PTY (Hurd Node stdio
   compatibility) and latch early client EOF until the late-created stdin pipe
   exists, preventing startup hangs after slow VM boots.
+- The cell-list down-arrow panic was caused by `clampSelections` using a value
+  receiver, so the clamped selection was discarded before View indexed the
+  slice. It now uses a pointer receiver and has a model regression test.
+- TUI-created cells can now stage an agent (Pi by default); Enter launches that
+  agent or reattaches to its active run, while `s` opens the explicit raw shell.
+  Existing-cell runs are tracked, restricted to one active run, and preserve
+  the cell after agent exit. CLI `sandbox up --agent` and `agent run --cell`
+  expose the same behavior. Stage hooks inherit the resolved sibling root via
+  `HURDBOX_ROOT`, so linked-worktree TUI creation can stage Pi/Crush.
 - Worktree TUI creation initially resolved sibling checkouts under
   `.worktrees/` and failed to find hurdkit's 9p server. Repository discovery now
   follows the linked worktree's `.git` pointer for siblings while keeping

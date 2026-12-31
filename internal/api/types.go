@@ -59,6 +59,8 @@ type StopRequest struct {
 type CreateCellRequest struct {
 	Name        string            `json:"name"`
 	Kind        state.Kind        `json:"kind,omitempty"`
+	Agent       string            `json:"agent,omitempty"`
+	AgentsDir   string            `json:"agents_dir,omitempty"`
 	Workspace   string            `json:"workspace"`
 	Mountpoint  string            `json:"mountpoint,omitempty"`
 	Backend     state.Backend     `json:"backend,omitempty"`
@@ -80,6 +82,7 @@ type ExecRequest struct {
 
 type RunRequest struct {
 	Agent      string            `json:"agent"`
+	CellID     string            `json:"cell_id,omitempty"`
 	Args       []string          `json:"args,omitempty"`
 	Workspace  string            `json:"workspace"`
 	Mountpoint string            `json:"mountpoint,omitempty"`

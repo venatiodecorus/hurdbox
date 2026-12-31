@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -40,6 +41,8 @@ type agentRun struct {
 	changed     chan struct{}
 	attached    bool
 	started     bool
+	ownsCell    bool
+	reserved    bool
 	manager     *lifecycle.Manager
 	ring        *events.Ring
 	done        chan struct{}
@@ -52,6 +55,22 @@ func (d *Daemon) agentsEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.json(w, http.StatusOK, map[string]any{"agents": agent.Sorted(d.agentManifests(r.URL.Query().Get("dir")))})
+}
+
+func (d *Daemon) enrichCellAgent(request *api.CreateCellRequest) error {
+	if request.Agent == "" {
+		return nil
+	}
+	info, ok := d.agentManifests(request.AgentsDir)[request.Agent]
+	if !ok {
+		return fmt.Errorf("agent not found: %s", request.Agent)
+	}
+	if info.Error != "" {
+		return fmt.Errorf("agent %s is invalid: %s", request.Agent, info.Error)
+	}
+	request.StageScript = info.Manifest.Stage
+	request.Resources.Masks = append(request.Resources.Masks, info.Manifest.Masks...)
+	return nil
 }
 
 func (d *Daemon) agentManifests(overrides ...string) map[string]agent.Info {
@@ -89,21 +108,58 @@ func (d *Daemon) runsCollection(w http.ResponseWriter, r *http.Request) {
 			d.error(w, http.StatusNotFound, "agent_not_found", "agent not found or invalid: "+request.Agent)
 			return
 		}
-		workspace := config.CanonicalPath(request.Workspace)
-		cfg, _ := d.config.Get()
-		policy := request.Policy
-		if policy == "" {
-			policy = os.Getenv("HURDBOX_PROXY_POLICY")
-		}
-		if policy == "" && request.PolicyFile == "" {
-			if _, ok := cfg.Workspaces[workspace]; !ok {
-				d.error(w, http.StatusConflict, "policy_required", "select a network policy for new workspace "+workspace)
+		ownsCell := request.CellID == ""
+		cellID := request.CellID
+		if !ownsCell {
+			cell, exists := d.cells.Get(request.CellID)
+			if !exists {
+				d.error(w, http.StatusNotFound, "cell_not_found", "cell not found: "+request.CellID)
 				return
 			}
+			if cell.State != state.StateReady && cell.State != state.StateDegraded {
+				d.error(w, http.StatusConflict, "cell_not_ready", "cell is not ready: "+string(cell.State))
+				return
+			}
+			if cell.ActiveRuns > 0 {
+				d.error(w, http.StatusConflict, "agent_running", "cell already has an active agent run")
+				return
+			}
+			if cell.Agent == "" {
+				d.error(w, http.StatusConflict, "no_agent", "cell was created without an agent; create a new cell with an agent")
+				return
+			}
+			if request.Agent != cell.Agent {
+				d.error(w, http.StatusConflict, "agent_mismatch", fmt.Sprintf("cell has agent %s staged, not %s", cell.Agent, request.Agent))
+				return
+			}
+			request.Workspace = cell.Workspace
+			request.Mountpoint = cell.Mountpoint
+			request.Backend = cell.Backend
+		} else {
+			cellID = "agent-" + request.Agent + "-" + randomID()
+			workspace := config.CanonicalPath(request.Workspace)
+			cfg, _ := d.config.Get()
+			policy := request.Policy
+			if policy == "" {
+				policy = os.Getenv("HURDBOX_PROXY_POLICY")
+			}
+			if policy == "" && request.PolicyFile == "" {
+				if _, ok := cfg.Workspaces[workspace]; !ok {
+					d.error(w, http.StatusConflict, "policy_required", "select a network policy for new workspace "+workspace)
+					return
+				}
+			}
 		}
-		run := &agentRun{record: api.Run{ID: randomID(), CellID: "agent-" + request.Agent + "-" + randomID(), Agent: request.Agent,
+		if request.Workspace == "" && ownsCell {
+			request.Workspace, _ = os.Getwd()
+		}
+		run := &agentRun{record: api.Run{ID: randomID(), CellID: cellID, Agent: request.Agent,
 			Args: append([]string(nil), request.Args...), State: "starting", CreatedAt: time.Now().UTC()},
-			manifest: info.Manifest, request: request, manager: d.lifecycle, ring: d.events, changed: make(chan struct{}), done: make(chan struct{})}
+			manifest: info.Manifest, request: request, ownsCell: ownsCell, manager: d.lifecycle, ring: d.events, changed: make(chan struct{}), done: make(chan struct{})}
+		if !ownsCell {
+			d.lifecycle.ChangeRuns(cellID, 1)
+			run.reserved = true
+		}
 		d.mu.Lock()
 		if d.runs == nil {
 			d.runs = map[string]*agentRun{}
@@ -183,14 +239,24 @@ func (d *Daemon) startAgentRun(run *agentRun) {
 	}
 	resources := request.Resources
 	resources.Masks = append(resources.Masks, run.manifest.Masks...)
-	upCtx, cancel := context.WithTimeout(d.runCtx, 15*time.Minute)
-	cell, err := d.lifecycle.Up(upCtx, api.CreateCellRequest{Name: run.record.CellID, Kind: state.KindAgent,
-		Workspace: workspace, Mountpoint: mountpoint, Backend: backend, Policy: request.Policy,
-		PolicyFile: request.PolicyFile, Resources: resources, Env: request.Env, StageScript: run.manifest.Stage})
-	cancel()
-	if err != nil {
-		d.completeRunError(run, err)
-		return
+	var cell state.Cell
+	if run.ownsCell {
+		upCtx, cancel := context.WithTimeout(d.runCtx, 15*time.Minute)
+		cell, err = d.lifecycle.Up(upCtx, api.CreateCellRequest{Name: run.record.CellID, Kind: state.KindAgent, Agent: run.record.Agent,
+			Workspace: workspace, Mountpoint: mountpoint, Backend: backend, Policy: request.Policy,
+			PolicyFile: request.PolicyFile, Resources: resources, Env: request.Env, StageScript: run.manifest.Stage})
+		cancel()
+		if err != nil {
+			d.completeRunError(run, err)
+			return
+		}
+	} else {
+		var exists bool
+		cell, exists = d.cells.Get(run.record.CellID)
+		if !exists {
+			d.completeRunError(run, fmt.Errorf("cell no longer exists: %s", run.record.CellID))
+			return
+		}
 	}
 	remote := "export OPENAI_API_KEY=dummy\n" +
 		"export OPENAI_BASE_URL=\"$HURDBOX_PROXY_URL/api.openai.com/v1\"\n" +
@@ -274,7 +340,9 @@ func (d *Daemon) startAgentRun(run *agentRun) {
 	run.started = true
 	run.record.State = "running"
 	run.mu.Unlock()
-	d.lifecycle.ChangeRuns(cell.ID, 1)
+	if !run.reserved {
+		d.lifecycle.ChangeRuns(cell.ID, 1)
+	}
 	d.events.Publish("run.started", cell.ID, map[string]any{"run_id": run.record.ID, "state": "running"})
 	if request.TTY {
 		err = command.Wait()
@@ -332,11 +400,13 @@ func (d *Daemon) completeRunError(run *agentRun, err error) {
 }
 
 func (d *Daemon) completeRun(run *agentRun, code int, message string) {
-	if err := d.downRunCell(run.record.CellID); err != nil {
-		if message != "" {
-			message += "; "
+	if run.ownsCell {
+		if err := d.downRunCell(run.record.CellID); err != nil {
+			if message != "" {
+				message += "; "
+			}
+			message += "cell teardown failed: " + err.Error()
 		}
-		message += "cell teardown failed: " + err.Error()
 	}
 	run.finish(code, message)
 }
@@ -364,8 +434,9 @@ func (r *agentRun) finish(code int, message string) {
 			r.log = nil
 		}
 		started := r.started
+		reserved := r.reserved
 		r.mu.Unlock()
-		if started {
+		if started || reserved {
 			r.manager.ChangeRuns(r.record.CellID, -1)
 		}
 		r.ring.Publish("run.exited", r.record.CellID, map[string]any{"run_id": r.record.ID, "state": r.record.State, "exit_code": code, "error": message})

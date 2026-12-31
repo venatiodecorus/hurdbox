@@ -390,6 +390,7 @@ func runAgent(args []string) error {
 		policy := flags.String("policy", "", "workspace policy preset")
 		policyFile := flags.String("policy-file", "", "per-cell policy file")
 		workspace := flags.String("workspace", "", "workspace directory")
+		cellID := flags.String("cell", "", "run inside an existing staged cell")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -397,6 +398,7 @@ func runAgent(args []string) error {
 			return usageError("usage: hurdbox agent run [--backend B] [--policy P] [--workspace DIR] AGENT [ARGS...]")
 		}
 		request.Agent = flags.Arg(0)
+		request.CellID = *cellID
 		request.AgentsDir = os.Getenv("HURDBOX_AGENTS_DIR")
 		request.Env = cellEnvironment()
 		request.Args = flags.Args()[1:]
@@ -581,6 +583,8 @@ func runSandboxUp(c *client.Client, args []string) error {
 			value, e := next()
 			err = e
 			request.Backend = state.Backend(value)
+		case "--agent":
+			request.Agent, err = next()
 		case "--policy":
 			request.Policy, err = next()
 		case "--policy-file":
@@ -624,6 +628,7 @@ func runSandboxUp(c *client.Client, args []string) error {
 	}
 	request.Name = positionals[0]
 	request.Env = cellEnvironment()
+	request.AgentsDir = os.Getenv("HURDBOX_AGENTS_DIR")
 	request.Kind = state.KindManual
 	if len(positionals) > 1 {
 		request.Workspace = positionals[1]

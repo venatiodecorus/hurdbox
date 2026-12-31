@@ -269,7 +269,7 @@ func (m *Manager) newCell(request api.CreateCellRequest) (state.Cell, error) {
 	if scheme == "" {
 		scheme = cfg.Defaults.ProxyUpstreamScheme
 	}
-	return state.Cell{ID: request.Name, Name: request.Name, Kind: request.Kind, CreatedAt: time.Now().UTC(), Backend: request.Backend, Workspace: workspace,
+	return state.Cell{ID: request.Name, Name: request.Name, Kind: request.Kind, Agent: request.Agent, CreatedAt: time.Now().UTC(), Backend: request.Backend, Workspace: workspace,
 		Mountpoint: request.Mountpoint, Resources: resources, StageScript: request.StageScript, Env: request.Env,
 		Policy: state.PolicySnapshot{Preset: resolved.Preset, PolicyFile: policyFile, ConfigRevision: revision, UpstreamScheme: scheme}}, nil
 }
@@ -513,7 +513,9 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 		if cell.ActiveSessions > 0 || cell.ActiveRuns > 0 {
 			m.events.Publish("run.interrupted", cell.ID, map[string]any{"reason": "daemon restarted"})
 			if cell.ActiveRuns > 0 {
-				cell.State = state.StateDegraded
+				if cell.Kind == state.KindAgent {
+					cell.State = state.StateDegraded
+				}
 				cell.LastError = "agent run interrupted by daemon restart"
 			}
 			cell.ActiveSessions = 0

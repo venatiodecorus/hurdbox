@@ -36,11 +36,15 @@ func runStageHook(ctx context.Context, vm *VM, cell *state.Cell) error {
 		command = exec.CommandContext(ctx, "/bin/sh", cell.StageScript)
 	}
 	command.Dir = filepath.Dir(cell.StageScript)
-	command.Env = withEnv(os.Environ(), map[string]string{
+	overrides := map[string]string{
 		"HURDBOX_CELL_ID": cell.ID, "HURDBOX_BACKEND": string(cell.Backend),
 		"HURDBOX_WORKSPACE": cell.Workspace, "HURDBOX_MOUNTPOINT": cell.Mountpoint,
 		"HURDBOX_STAGE_DIR": stageDir, "HURDBOX_BIN": vm.env.Binary, "HURDBOX_VM_HELPER": helper,
-	})
+	}
+	if vm.env.SiblingRoot != "" {
+		overrides["HURDBOX_ROOT"] = vm.env.SiblingRoot
+	}
+	command.Env = withEnv(os.Environ(), overrides)
 	logFile, err := os.OpenFile(cellLog(vm.scratch, cell.ID, "agent-stage.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err

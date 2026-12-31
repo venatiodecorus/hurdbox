@@ -66,6 +66,13 @@ exercises the original no-`HURDBOX_ROOT` TUI create/down flow. Form submission
 also mutated a value copy and left the create screen open; submission now closes
 the form immediately and shows a busy state, with a stub-API regression test.
 
+Follow-up TUI behavior: fixed a down-arrow panic caused by a value-receiver
+selection clamp. TUI-created cells stage an agent (Pi by default, configurable in
+the create form); Enter on a ready cell launches that cell's agent or attaches to
+its active run, while `s` opens a raw shell. Existing-cell runs do not tear down
+the cell, enforce one active run, and can be relaunched; `test-go-cell-agent`
+covers the daemon/VM path on both backends.
+
 Additional fixes and regressions covered after those gates:
 
 - Noninteractive agent stdin EOF is latched until pipe creation, PTY is used only

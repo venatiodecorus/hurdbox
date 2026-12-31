@@ -46,7 +46,7 @@ func (m Model) View() string {
 	case tabPreferences:
 		body = m.preferencesView()
 	}
-	footer := mutedStyle.Render("tab switch · ↑/↓ select · enter attach/run · c create · a add · d down/delete · l logs · q quit")
+	footer := mutedStyle.Render("tab switch · ↑/↓ select · enter agent/attach · s shell · c create · a add · d down/delete · l logs · q quit")
 	if m.tab == tabPolicy {
 		footer = mutedStyle.Render("a allow · d deny · 1/2/3 workspace preset · x default override · tab switch · q quit")
 	}
@@ -70,7 +70,11 @@ func (m Model) cellsView() string {
 		out = append(out, fmt.Sprintf("%s%-28s %-8s %-9s %-9s %s", marker, cell.Name, cell.Backend, cell.State, cell.Health, cell.Workspace))
 	}
 	cell := m.cells[m.selected[tabCells]]
-	out = append(out, "", mutedStyle.Render("mount: "+cell.Mountpoint+" · proxy: "+fmt.Sprint(cell.Proxy.HostPort)+" · VM: "+cell.VM.Instance))
+	agent := cell.Agent
+	if agent == "" {
+		agent = "(none)"
+	}
+	out = append(out, "", mutedStyle.Render("agent: "+agent+" · mount: "+cell.Mountpoint+" · proxy: "+fmt.Sprint(cell.Proxy.HostPort)+" · VM: "+cell.VM.Instance))
 	if cell.LastError != "" {
 		out = append(out, errorStyle.Render(cell.LastError))
 	}

@@ -40,6 +40,9 @@ func TestPrimaryRepoRootForNormalAndLinkedWorktree(t *testing.T) {
 	if env.Root != linked {
 		t.Fatalf("asset root = %q, want %q", env.Root, linked)
 	}
+	if env.SiblingRoot != main {
+		t.Fatalf("sibling root = %q, want %q", env.SiblingRoot, main)
+	}
 	wantHurdkit := filepath.Join(main, "..", "hurdkit")
 	if env.HURDKIT != wantHurdkit {
 		t.Fatalf("HURDKIT = %q, want %q", env.HURDKIT, wantHurdkit)

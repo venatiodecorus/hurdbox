@@ -13,16 +13,17 @@ import (
 )
 
 type Environment struct {
-	Root      string
-	Binary    string
-	HURDKIT   string
-	HURD      string
-	SUBHURD   string
-	OVERLAYFS string
-	PODMAN    string
-	GVISOR    string
-	HURDGo    string
-	HURDCC    string
+	Root        string
+	SiblingRoot string
+	Binary      string
+	HURDKIT     string
+	HURD        string
+	SUBHURD     string
+	OVERLAYFS   string
+	PODMAN      string
+	GVISOR      string
+	HURDGo      string
+	HURDCC      string
 }
 
 func DefaultEnvironment() (Environment, error) {
@@ -46,7 +47,7 @@ func environmentForExecutable(executable string) (Environment, error) {
 	if os.Getenv("HURDBOX_ROOT") == "" {
 		siblingRoot = primaryRepoRoot(root)
 	}
-	env := Environment{Root: root, Binary: executable}
+	env := Environment{Root: root, SiblingRoot: siblingRoot, Binary: executable}
 	env.HURDKIT = sibling(siblingRoot, "HURDKIT", "hurdkit")
 	env.HURD = sibling(siblingRoot, "HURD", "hurd")
 	env.SUBHURD = sibling(siblingRoot, "SUBHURD", "subhurd-fork")
