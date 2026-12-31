@@ -57,15 +57,16 @@ type StopRequest struct {
 }
 
 type CreateCellRequest struct {
-	Name        string          `json:"name"`
-	Kind        state.Kind      `json:"kind,omitempty"`
-	Workspace   string          `json:"workspace"`
-	Mountpoint  string          `json:"mountpoint,omitempty"`
-	Backend     state.Backend   `json:"backend,omitempty"`
-	Policy      string          `json:"policy,omitempty"`
-	PolicyFile  string          `json:"policy_file,omitempty"`
-	Resources   state.Resources `json:"resources"`
-	StageScript string          `json:"stage_script,omitempty"`
+	Name        string            `json:"name"`
+	Kind        state.Kind        `json:"kind,omitempty"`
+	Workspace   string            `json:"workspace"`
+	Mountpoint  string            `json:"mountpoint,omitempty"`
+	Backend     state.Backend     `json:"backend,omitempty"`
+	Policy      string            `json:"policy,omitempty"`
+	PolicyFile  string            `json:"policy_file,omitempty"`
+	Resources   state.Resources   `json:"resources"`
+	Env         map[string]string `json:"env,omitempty"`
+	StageScript string            `json:"stage_script,omitempty"`
 }
 
 type ExecRequest struct {
@@ -78,17 +79,19 @@ type ExecRequest struct {
 }
 
 type RunRequest struct {
-	Agent      string          `json:"agent"`
-	Args       []string        `json:"args,omitempty"`
-	Workspace  string          `json:"workspace"`
-	Mountpoint string          `json:"mountpoint,omitempty"`
-	Backend    state.Backend   `json:"backend,omitempty"`
-	Policy     string          `json:"policy,omitempty"`
-	PolicyFile string          `json:"policy_file,omitempty"`
-	Resources  state.Resources `json:"resources"`
-	TTY        bool            `json:"tty"`
-	Cols       int             `json:"cols,omitempty"`
-	Rows       int             `json:"rows,omitempty"`
+	Agent      string            `json:"agent"`
+	Args       []string          `json:"args,omitempty"`
+	Workspace  string            `json:"workspace"`
+	Mountpoint string            `json:"mountpoint,omitempty"`
+	Backend    state.Backend     `json:"backend,omitempty"`
+	Policy     string            `json:"policy,omitempty"`
+	PolicyFile string            `json:"policy_file,omitempty"`
+	Resources  state.Resources   `json:"resources"`
+	AgentsDir  string            `json:"agents_dir,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	TTY        bool              `json:"tty"`
+	Cols       int               `json:"cols,omitempty"`
+	Rows       int               `json:"rows,omitempty"`
 }
 
 type Run struct {

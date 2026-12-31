@@ -33,28 +33,29 @@ const (
 )
 
 type Cell struct {
-	Schema         int            `json:"schema"`
-	ID             string         `json:"id"`
-	Name           string         `json:"name"`
-	Kind           Kind           `json:"kind"`
-	CreatedAt      time.Time      `json:"created_at"`
-	Backend        Backend        `json:"backend"`
-	Workspace      string         `json:"workspace"`
-	Mountpoint     string         `json:"mountpoint"`
-	Policy         PolicySnapshot `json:"policy"`
-	State          Lifecycle      `json:"state"`
-	Health         Health         `json:"health"`
-	LastError      string         `json:"last_error,omitempty"`
-	Warnings       []string       `json:"warnings,omitempty"`
-	Resources      Resources      `json:"resources"`
-	VM             VMState        `json:"vm"`
-	NineP          ServiceProcess `json:"ninep"`
-	Proxy          ServiceProcess `json:"proxy"`
-	RelayDir       string         `json:"relay_dir,omitempty"`
-	StageScript    string         `json:"-"`
-	Runtime        BackendRuntime `json:"runtime"`
-	ActiveRuns     int            `json:"active_runs"`
-	ActiveSessions int            `json:"active_sessions"`
+	Schema         int               `json:"schema"`
+	ID             string            `json:"id"`
+	Name           string            `json:"name"`
+	Kind           Kind              `json:"kind"`
+	CreatedAt      time.Time         `json:"created_at"`
+	Backend        Backend           `json:"backend"`
+	Workspace      string            `json:"workspace"`
+	Mountpoint     string            `json:"mountpoint"`
+	Policy         PolicySnapshot    `json:"policy"`
+	State          Lifecycle         `json:"state"`
+	Health         Health            `json:"health"`
+	LastError      string            `json:"last_error,omitempty"`
+	Warnings       []string          `json:"warnings,omitempty"`
+	Resources      Resources         `json:"resources"`
+	VM             VMState           `json:"vm"`
+	NineP          ServiceProcess    `json:"ninep"`
+	Proxy          ServiceProcess    `json:"proxy"`
+	RelayDir       string            `json:"relay_dir,omitempty"`
+	StageScript    string            `json:"-"`
+	Env            map[string]string `json:"-"`
+	Runtime        BackendRuntime    `json:"runtime"`
+	ActiveRuns     int               `json:"active_runs"`
+	ActiveSessions int               `json:"active_sessions"`
 }
 
 type PolicySnapshot struct {

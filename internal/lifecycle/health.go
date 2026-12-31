@@ -10,18 +10,18 @@ import (
 
 // RunHealth probes ready cells until the daemon stops.
 func (m *Manager) RunHealth(ctx context.Context) {
-	cfg, _ := m.config.Get()
-	interval := time.Duration(cfg.Defaults.HealthIntervalMS) * time.Millisecond
-	if interval <= 0 {
-		interval = 5 * time.Second
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
 	for {
+		cfg, _ := m.config.Get()
+		interval := time.Duration(cfg.Defaults.HealthIntervalMS) * time.Millisecond
+		if interval <= 0 {
+			interval = 5 * time.Second
+		}
+		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			m.probeAll(ctx)
 		}
 	}

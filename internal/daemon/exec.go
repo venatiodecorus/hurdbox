@@ -77,8 +77,7 @@ func (d *Daemon) execPipes(w http.ResponseWriter, r *http.Request, command *exec
 	go func() { defer output.Done(); copyFrames(writer, stream.Output, stdout) }()
 	go func() { defer output.Done(); copyFrames(writer, stream.Stderr, stderr) }()
 	go d.readExecInput(connection, command, stdin, nil, request.TTY)
-	err = command.Wait()
-	output.Wait()
+	err = waitWithDrain(command, &output)
 	writeExit(writer, err)
 }
 
@@ -187,6 +186,13 @@ func copyFrames(writer *stream.Writer, frameType byte, source io.Reader) {
 			return
 		}
 	}
+}
+
+func waitWithDrain(command *exec.Cmd, output *sync.WaitGroup) error {
+	// These commands are ssh, so no local grandchild can hold the pipe write
+	// ends open. Drain EOF before Wait is allowed to close the parent descriptors.
+	output.Wait()
+	return command.Wait()
 }
 
 func writeExit(writer *stream.Writer, err error) {

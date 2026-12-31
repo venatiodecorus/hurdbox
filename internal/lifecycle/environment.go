@@ -6,7 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+
+	"github.com/venatiodecorus/hurdbox/internal/state"
 )
 
 type Environment struct {
@@ -91,4 +94,22 @@ func ShellJoin(values []string) string {
 		quoted[i] = shellQuote(value)
 	}
 	return strings.Join(quoted, " ")
+}
+
+func RequestValue(overrides map[string]string, name string) string {
+	if overrides != nil {
+		// A request environment is a snapshot: absence means unset for this
+		// invocation, not reuse of an older daemon-side value.
+		return overrides[name]
+	}
+	return os.Getenv(name)
+}
+
+func RequestPositive(overrides map[string]string, name string) int {
+	value, _ := strconv.Atoi(RequestValue(overrides, name))
+	return value
+}
+
+func CellValue(cell *state.Cell, name string) string {
+	return RequestValue(cell.Env, name)
 }

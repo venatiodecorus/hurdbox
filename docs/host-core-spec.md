@@ -52,8 +52,26 @@ adopted.
   agents, runs, policy/secrets/preferences views, create forms, SSE wiring, and
   clean tab/quit behavior. Passed.
 - Health probes and per-cell log list/read/follow APIs are implemented. Real
-  Pi/Crush provider gates, crash/wedge/capacity matrices, final CLI cutover,
-  legacy removal, and full documentation cleanup remain.
+  Pi/Crush provider gates on both backends, restricted-egress on both backends,
+  crash/wedge on both backends, and Podman capacity (preflight, failed-start
+  reset, aux disk, down reset) all pass (39 s subhurd, 38 s Podman wedge).
+  Remaining: final CLI cutover, legacy removal, full documentation cleanup,
+  and one final full-matrix verification.
+
+Additional fixes and regressions covered after those gates:
+
+- Noninteractive agent stdin EOF is latched until pipe creation, PTY is used only
+  for interactive runs, and cell teardown completes before run attach streams
+  report exit. Real subhurd Pi and Crush pass the provider/edit/isolation gate.
+- Independent daemon port-bind races now retry with newly allocated ports for
+  both 9p and QEMU SSH instead of failing a concurrent cell startup.
+- Attach replay uses ordered in-memory history (no duplicate live/replayed
+  chunks), stdin writes no longer hold the run lock, and pipe sessions drain
+  output before reaping the process. Unit tests cover early EOF, output drain,
+  and duplicate-free history.
+- Hurd Node PTY teardown abort is documented and filed as
+  [node-hurd#3](https://github.com/venatiodecorus/node-hurd/issues/3); see
+  `docs/host-core-issues.md`.
 
 Fixed during bring-up: missing cell ID and zero creation timestamp from value
 copying, an SSH ProxyCommand missing the leading `ssh`, a startup lock shared

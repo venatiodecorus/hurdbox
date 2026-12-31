@@ -397,6 +397,8 @@ func runAgent(args []string) error {
 			return usageError("usage: hurdbox agent run [--backend B] [--policy P] [--workspace DIR] AGENT [ARGS...]")
 		}
 		request.Agent = flags.Arg(0)
+		request.AgentsDir = os.Getenv("HURDBOX_AGENTS_DIR")
+		request.Env = cellEnvironment()
 		request.Args = flags.Args()[1:]
 		request.Backend = state.Backend(*backend)
 		request.Policy = *policy
@@ -621,6 +623,7 @@ func runSandboxUp(c *client.Client, args []string) error {
 		return usageError("usage: hurdbox sandbox up NAME [DIR [MOUNTPOINT]] [flags]")
 	}
 	request.Name = positionals[0]
+	request.Env = cellEnvironment()
 	request.Kind = state.KindManual
 	if len(positionals) > 1 {
 		request.Workspace = positionals[1]
@@ -862,6 +865,19 @@ func relay(host, portText string) error {
 	_, _ = io.Copy(os.Stdout, conn)
 	<-done
 	return nil
+}
+
+func cellEnvironment() map[string]string {
+	overrides := map[string]string{}
+	for _, entry := range os.Environ() {
+		name, value, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "HURDBOX_PROXY_") || strings.HasPrefix(name, "HURDBOX_PODMAN_") ||
+			name == "HURDBOX_CELL" || name == "CPU_NUM" || name == "RAM_MB" || name == "BASE_IMG" ||
+			name == "HURDBOX_GVISOR_REF" || name == "HURDBOX_AGENT_IMAGE" || name == "GOCACHE" || name == "GO_EXPORT" {
+			overrides[name] = value
+		}
+	}
+	return overrides
 }
 
 func scratchDir() string {

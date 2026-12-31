@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"net/http"
-	"os"
-	"path/filepath"
 
 	"github.com/creack/pty"
 	"github.com/venatiodecorus/hurdbox/internal/stream"
@@ -20,15 +18,10 @@ func (d *Daemon) attachRun(w http.ResponseWriter, r *http.Request, run *agentRun
 	if owner {
 		run.attached = true
 	}
-	subscriberID := run.nextSub
-	run.nextSub++
-	subscriber := make(chan stream.Frame, 128)
-	run.subscribers[subscriberID] = subscriber
 	record := run.record
 	run.mu.Unlock()
 	defer func() {
 		run.mu.Lock()
-		delete(run.subscribers, subscriberID)
 		run.attached = false
 		run.mu.Unlock()
 	}()
@@ -38,47 +31,33 @@ func (d *Daemon) attachRun(w http.ResponseWriter, r *http.Request, run *agentRun
 	}
 	defer connection.Close()
 	_ = writer.WriteJSON(stream.Control, map[string]any{"run": record})
-	logPath := filepath.Join(d.options.Scratch, "state", "cells", record.CellID, "logs", "agent.log")
-	if file, err := os.Open(logPath); err == nil {
-		buffer := make([]byte, 32*1024)
-		for {
-			count, readErr := file.Read(buffer)
-			if count > 0 {
-				if err := writer.Write(stream.Output, buffer[:count]); err != nil {
-					file.Close()
-					return
-				}
-			}
-			if readErr != nil {
-				break
-			}
-		}
-		file.Close()
-	}
 	outputDone := make(chan struct{})
 	go func() {
 		defer close(outputDone)
+		index := 0
 		for {
-			select {
-			case frame := <-subscriber:
+			frames, next, changed, ended, gap := run.historySince(index)
+			if gap {
+				_ = writer.WriteJSON(stream.Control, map[string]any{"history_gap": true})
+			}
+			for _, frame := range frames {
 				if err := writer.Write(frame.Type, frame.Payload); err != nil {
 					return
 				}
-			case <-run.done:
-				for {
-					select {
-					case frame := <-subscriber:
-						_ = writer.Write(frame.Type, frame.Payload)
-					default:
-						current := run.snapshot()
-						code := 1
-						if current.ExitCode != nil {
-							code = *current.ExitCode
-						}
-						_ = writer.WriteJSON(stream.Exit, stream.ExitMessage{ExitCode: code, Error: current.Error})
-						return
-					}
+			}
+			index = next
+			if ended {
+				current := run.snapshot()
+				code := 1
+				if current.ExitCode != nil {
+					code = *current.ExitCode
 				}
+				_ = writer.WriteJSON(stream.Exit, stream.ExitMessage{ExitCode: code, Error: current.Error})
+				return
+			}
+			select {
+			case <-changed:
+			case <-run.done:
 			}
 		}
 	}()
@@ -95,10 +74,22 @@ func (d *Daemon) attachRun(w http.ResponseWriter, r *http.Request, run *agentRun
 		case stream.Stdin:
 			if owner {
 				run.mu.Lock()
-				if run.terminal != nil && run.record.EndedAt == nil {
-					_, _ = run.terminal.Write(frame.Payload)
-				}
+				terminal := run.terminal
+				input := run.input
+				ended := run.record.EndedAt != nil
 				run.mu.Unlock()
+				if ended {
+					continue
+				}
+				if terminal != nil {
+					_, _ = terminal.Write(frame.Payload)
+				} else if input != nil {
+					_, _ = input.Write(frame.Payload)
+				}
+			}
+		case stream.CloseStdin:
+			if owner {
+				run.closeStdin()
 			}
 		case stream.Resize:
 			if owner {

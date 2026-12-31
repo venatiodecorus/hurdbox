@@ -1,0 +1,42 @@
+# Host-core implementation issues
+
+New issues discovered during the Go host-core implementation. Older sibling issues
+are tracked in `ancillary-issues.md`; this file is for Phase F findings. Each open
+entry has a corresponding issue in the owning fork repository.
+
+| Status | Area | Finding | Evidence / impact | Tracking |
+|---|---|---|---|---|
+| Open, worked around in hurdbox | `node-hurd` / interactive agents | Hurd Node can complete Pi output and then abort in `node::ResetStdio()` when attached to a PTY (`exit 255`, assertion at `../src/node.cc:680`). Noninteractive agent runs now use pipes, but PTY-backed interactive sessions need the runtime fix. | Real Pi fake-provider gate on 2026-12-31: `PI_RESPONSE_OK` followed by the ResetStdio assertion and native stack. | [venatiodecorus/node-hurd#3](https://github.com/venatiodecorus/node-hurd/issues/3) |
+
+## Fixed during implementation (no open tracking issue)
+
+- Cell ID and creation timestamp were initially lost by value-copying in state
+  creation; covered by lifecycle unit tests and real cell metadata assertions.
+- Subhurd splice SSH `ProxyCommand` initially omitted the leading `ssh`; the
+  real subhurd gate now exercises it.
+- Daemon client startup and runtime locks were separated to avoid self-deadlock.
+- Failed-up rollback deleted the logs referenced by its error. Logs are now
+  preserved under `$SCRATCH/failures/` before cleanup.
+- Agent staging scripts derived the wrong sibling root in worktrees; they now
+  honor `HURDBOX_ROOT` and report missing runtime inputs explicitly.
+- Noninteractive agent runs use pipes instead of a PTY (Hurd Node stdio
+  compatibility) and latch early client EOF until the late-created stdin pipe
+  exists, preventing startup hangs after slow VM boots.
+- Concurrent independent daemons could choose the same 9p or QEMU SSH port
+  before either listener bound. Startup now retries with a fresh allocation,
+  including QEMU's `Could not set up host forwarding rule` error form.
+- Per-invocation `HURDBOX_AGENTS_DIR` values are forwarded in run/list requests,
+  so custom manifests work even when the daemon started with different env.
+- Per-invocation resource/proxy/Podman overrides are now carried in cell create
+  requests. A non-nil request environment is a snapshot: absent keys are unset
+  for that invocation rather than inherited from the daemon's previous caller.
+- Attach completion now selects on both output changes and run completion, so
+  attached clients receive exit frames promptly after the final output.
+- Output history is capped at 8 MiB per run with a replay-gap marker, and only
+  ended runs are evicted from the 100-entry run history.
+- Agent attach replay/subscriber delivery could duplicate or drop output,
+  stdin writes could block run completion under the run lock, and `Wait` could
+  close pipes before their final output drained. Ordered in-memory history,
+  unlocked writes, and drain-before-reap fix these paths, with unit regressions.
+- Frozen process teardown now sends `SIGCONT` after `SIGTERM`, matching QEMU's
+  required behavior and the legacy VM wrapper.

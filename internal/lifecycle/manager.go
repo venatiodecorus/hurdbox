@@ -22,15 +22,18 @@ import (
 )
 
 type Manager struct {
-	scratch string
-	config  *config.Store
-	cells   *state.Store
-	events  *events.Ring
-	ports   *state.PortAllocator
-	env     Environment
-	drivers map[state.Backend]Driver
-	locksMu sync.Mutex
-	locks   map[string]*sync.Mutex
+	scratch      string
+	config       *config.Store
+	cells        *state.Store
+	events       *events.Ring
+	ports        *state.PortAllocator
+	env          Environment
+	drivers      map[state.Backend]Driver
+	ninePStarter func(*state.Cell) error
+	proxyStarter func(*state.Cell, bool) error
+	vmBooter     func(context.Context, *VM, *state.Cell, string) error
+	locksMu      sync.Mutex
+	locks        map[string]*sync.Mutex
 }
 
 type PolicyRequiredError struct{ Workspace string }
@@ -40,8 +43,14 @@ func (e *PolicyRequiredError) Error() string {
 }
 
 func NewManager(scratch string, cfg *config.Store, cells *state.Store, eventRing *events.Ring, ports *state.PortAllocator, env Environment) *Manager {
-	return &Manager{scratch: scratch, config: cfg, cells: cells, events: eventRing, ports: ports, env: env,
+	m := &Manager{scratch: scratch, config: cfg, cells: cells, events: eventRing, ports: ports, env: env,
 		drivers: map[state.Backend]Driver{state.BackendSubhurd: subhurdDriver{}, state.BackendPodman: podmanDriver{}}, locks: map[string]*sync.Mutex{}}
+	m.ninePStarter = m.startNineP
+	m.proxyStarter = m.startProxy
+	m.vmBooter = func(ctx context.Context, vm *VM, cell *state.Cell, logPath string) error {
+		return vm.Boot(ctx, cell, logPath)
+	}
+	return m
 }
 
 func (m *Manager) Up(ctx context.Context, request api.CreateCellRequest) (result state.Cell, retErr error) {
@@ -58,6 +67,9 @@ func (m *Manager) Up(ctx context.Context, request api.CreateCellRequest) (result
 	defer func() {
 		if retErr == nil {
 			return
+		}
+		if logDir := m.preserveFailureLogs(cell); logDir != "" {
+			retErr = fmt.Errorf("%w (failure logs: %s)", retErr, logDir)
 		}
 		cleanupErr := m.cleanup(context.Background(), &cell)
 		if cleanupErr == nil {
@@ -89,18 +101,62 @@ func (m *Manager) Up(ctx context.Context, request api.CreateCellRequest) (result
 		return state.Cell{}, err
 	}
 	m.events.Publish("cell.created", cell.ID, map[string]any{"backend": cell.Backend, "workspace": cell.Workspace})
-	if err := m.startNineP(&cell); err != nil {
-		return state.Cell{}, err
+	var ninePErr error
+	for range 20 {
+		ninePErr = m.ninePStarter(&cell)
+		if ninePErr == nil {
+			break
+		}
+		if !strings.Contains(ninePErr.Error(), "Address already in use") && !strings.Contains(ninePErr.Error(), "EADDRINUSE") {
+			return state.Cell{}, ninePErr
+		}
+		ninePPort, err = m.ports.Allocate(cell.ID, 5700, 6099)
+		if err != nil {
+			return state.Cell{}, err
+		}
+		cell.NineP.HostPort = ninePPort
+		if err := m.cells.Save(cell); err != nil {
+			return state.Cell{}, err
+		}
 	}
-	if err := m.startProxy(&cell, false); err != nil {
+	if ninePErr != nil {
+		return state.Cell{}, ninePErr
+	}
+	if err := m.proxyStarter(&cell, false); err != nil {
 		return state.Cell{}, err
 	}
 	m.events.Publish("cell.service", cell.ID, map[string]any{"services": "9p and proxy ready"})
+	var bootErr error
 	vm := newVM(m.env, m.scratch, cell)
-	bootCtx, cancel := context.WithTimeout(ctx, 13*time.Minute)
-	defer cancel()
-	if err := vm.Boot(bootCtx, &cell, cellLog(m.scratch, cell.ID, "vm.log")); err != nil {
-		return state.Cell{}, err
+	for range 10 {
+		vm = newVM(m.env, m.scratch, cell)
+		bootCtx, cancel := context.WithTimeout(ctx, 13*time.Minute)
+		bootErr = m.vmBooter(bootCtx, vm, &cell, cellLog(m.scratch, cell.ID, "vm.log"))
+		cancel()
+		if bootErr == nil {
+			break
+		}
+		logData, _ := os.ReadFile(cellLog(m.scratch, cell.ID, "vm.log"))
+		logText := strings.ToLower(string(logData))
+		if !isPortBindFailure(logText) {
+			return state.Cell{}, bootErr
+		}
+		if proc.Alive(cell.VM.ProcessRef) {
+			return state.Cell{}, bootErr
+		}
+		_ = os.RemoveAll(vm.dir)
+		cell.VM.ProcessRef = state.ProcessRef{}
+		vmPort, err = m.ports.Allocate(cell.ID, 3800, 4199)
+		if err != nil {
+			return state.Cell{}, err
+		}
+		cell.VM.SSHPort = vmPort
+		if err := m.cells.Save(cell); err != nil {
+			return state.Cell{}, err
+		}
+	}
+	if bootErr != nil {
+		return state.Cell{}, bootErr
 	}
 	if err := m.cells.Save(cell); err != nil {
 		return state.Cell{}, err
@@ -144,7 +200,7 @@ func (m *Manager) newCell(request api.CreateCellRequest) (state.Cell, error) {
 		return state.Cell{}, fmt.Errorf("workspace is not a directory: %s", workspace)
 	}
 	if request.Backend == "" {
-		request.Backend = state.Backend(os.Getenv("HURDBOX_CELL"))
+		request.Backend = state.Backend(RequestValue(request.Env, "HURDBOX_CELL"))
 	}
 	if request.Backend == "" {
 		request.Backend = state.Backend(cfg.Defaults.Backend)
@@ -159,13 +215,13 @@ func (m *Manager) newCell(request api.CreateCellRequest) (state.Cell, error) {
 		return state.Cell{}, fmt.Errorf("mountpoint must be an absolute path other than /")
 	}
 	resources := request.Resources
-	resources.CPUNum = defaultPositive(resources.CPUNum, envPositive("CPU_NUM"), cfg.Defaults.CPUNum)
-	resources.RAMMB = defaultPositive(resources.RAMMB, envPositive("RAM_MB"), cfg.Defaults.RAMMB)
+	resources.CPUNum = defaultPositive(resources.CPUNum, RequestPositive(request.Env, "CPU_NUM"), cfg.Defaults.CPUNum)
+	resources.RAMMB = defaultPositive(resources.RAMMB, RequestPositive(request.Env, "RAM_MB"), cfg.Defaults.RAMMB)
 	if resources.AuxDiskGB == 0 {
-		resources.AuxDiskGB = envPositive("HURDBOX_PODMAN_AUX_DISK_GB")
+		resources.AuxDiskGB = RequestPositive(request.Env, "HURDBOX_PODMAN_AUX_DISK_GB")
 	}
 	if resources.BaseImage == "" {
-		resources.BaseImage = os.Getenv("BASE_IMG")
+		resources.BaseImage = RequestValue(request.Env, "BASE_IMG")
 	}
 	if resources.CPUNum <= 0 || resources.RAMMB <= 0 || resources.AuxDiskGB < 0 {
 		return state.Cell{}, fmt.Errorf("invalid cell resources")
@@ -177,11 +233,11 @@ func (m *Manager) newCell(request api.CreateCellRequest) (state.Cell, error) {
 	}
 	policy := request.Policy
 	if policy == "" {
-		policy = os.Getenv("HURDBOX_PROXY_POLICY")
+		policy = RequestValue(request.Env, "HURDBOX_PROXY_POLICY")
 	}
 	policyFile := request.PolicyFile
 	if policyFile == "" {
-		policyFile = os.Getenv("HURDBOX_PROXY_POLICY_FILE")
+		policyFile = RequestValue(request.Env, "HURDBOX_PROXY_POLICY_FILE")
 	}
 	if policyFile != "" {
 		policyFile = config.CanonicalPath(policyFile)
@@ -209,12 +265,12 @@ func (m *Manager) newCell(request api.CreateCellRequest) (state.Cell, error) {
 	if err != nil {
 		return state.Cell{}, err
 	}
-	scheme := os.Getenv("HURDBOX_PROXY_UPSTREAM_SCHEME")
+	scheme := RequestValue(request.Env, "HURDBOX_PROXY_UPSTREAM_SCHEME")
 	if scheme == "" {
 		scheme = cfg.Defaults.ProxyUpstreamScheme
 	}
 	return state.Cell{ID: request.Name, Name: request.Name, Kind: request.Kind, CreatedAt: time.Now().UTC(), Backend: request.Backend, Workspace: workspace,
-		Mountpoint: request.Mountpoint, Resources: resources, StageScript: request.StageScript,
+		Mountpoint: request.Mountpoint, Resources: resources, StageScript: request.StageScript, Env: request.Env,
 		Policy: state.PolicySnapshot{Preset: resolved.Preset, PolicyFile: policyFile, ConfigRevision: revision, UpstreamScheme: scheme}}, nil
 }
 
@@ -498,6 +554,35 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	return nil
 }
 
+func (m *Manager) preserveFailureLogs(cell state.Cell) string {
+	source := filepath.Join(m.scratch, "state", "cells", cell.ID, "logs")
+	entries, err := os.ReadDir(source)
+	if err != nil || len(entries) == 0 {
+		return ""
+	}
+	destination := filepath.Join(m.scratch, "failures", cell.ID+"-"+time.Now().UTC().Format("20060102T150405.000000000Z"))
+	if err := os.MkdirAll(destination, 0o700); err != nil {
+		return ""
+	}
+	copied := false
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(source, entry.Name()))
+		if err != nil {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(destination, entry.Name()), data, 0o600); err == nil {
+			copied = true
+		}
+	}
+	if !copied {
+		return ""
+	}
+	return destination
+}
+
 func (m *Manager) cellLock(id string) *sync.Mutex {
 	m.locksMu.Lock()
 	defer m.locksMu.Unlock()
@@ -505,6 +590,16 @@ func (m *Manager) cellLock(id string) *sync.Mutex {
 		m.locks[id] = &sync.Mutex{}
 	}
 	return m.locks[id]
+}
+
+func isPortBindFailure(logText string) bool {
+	logText = strings.ToLower(logText)
+	for _, signature := range []string{"address already in use", "failed to bind", "could not set up host forwarding rule"} {
+		if strings.Contains(logText, signature) {
+			return true
+		}
+	}
+	return false
 }
 
 func defaultPositive(values ...int) int {

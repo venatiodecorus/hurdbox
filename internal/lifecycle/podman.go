@@ -124,7 +124,7 @@ func deployPodman(ctx context.Context, vm *VM, cell *state.Cell) error {
 	if _, err := vm.Run(ctx, "mkdir -p /opt/hurdbox"); err != nil {
 		return err
 	}
-	cache := os.Getenv("HURDBOX_PODMAN_CACHE")
+	cache := CellValue(cell, "HURDBOX_PODMAN_CACHE")
 	if cache == "" {
 		cache = "/tmp/opencode/hurdbox-podman-cache"
 	}
@@ -132,7 +132,7 @@ func deployPodman(ctx context.Context, vm *VM, cell *state.Cell) error {
 		return err
 	}
 	logPath := cellLog(vm.scratch, cell.ID, "deploy.log")
-	artifactDir := os.Getenv("HURDBOX_PODMAN_ARTIFACT_DIR")
+	artifactDir := CellValue(cell, "HURDBOX_PODMAN_ARTIFACT_DIR")
 	if artifactDir == "" {
 		artifactDir = filepath.Join(cache, "artifacts")
 	}
@@ -146,12 +146,12 @@ func deployPodman(ctx context.Context, vm *VM, cell *state.Cell) error {
 		}
 		if err := runLoggedEnv(ctx, logPath, map[string]string{
 			"GOROOT": vm.env.HURDGo, "CC": vm.env.HURDCC, "OUT": artifactDir,
-			"GOCACHE": envDefault("GOCACHE", "/tmp/opencode/gocache-hurd-podman"),
+			"GOCACHE": envDefault(cell, "GOCACHE", "/tmp/opencode/gocache-hurd-podman"),
 		}, build); err != nil {
 			return err
 		}
 	}
-	stage := os.Getenv("HURDBOX_PODMAN_STAGE_TGZ")
+	stage := CellValue(cell, "HURDBOX_PODMAN_STAGE_TGZ")
 	if stage == "" {
 		stage = filepath.Join(cache, "gvisor-stage.tgz")
 	}
@@ -160,22 +160,22 @@ func deployPodman(ctx context.Context, vm *VM, cell *state.Cell) error {
 		if !fileExecutable(script) {
 			return fmt.Errorf("gVisor fork sync script missing: %s", script)
 		}
-		ref := envDefault("HURDBOX_GVISOR_REF", "hurdbox-cell")
+		ref := envDefault(cell, "HURDBOX_GVISOR_REF", "hurdbox-cell")
 		if err := runLoggedEnv(ctx, logPath, map[string]string{
 			"GOROOT": vm.env.HURDGo, "CC": vm.env.HURDCC, "GVISOR": vm.env.GVISOR,
 			"HURD_REF": ref, "STAGE_TGZ": stage,
-			"GO_EXPORT": envDefault("GO_EXPORT", filepath.Join(cache, "gvisor-go-export")),
-			"GOCACHE":   envDefault("GOCACHE", "/tmp/opencode/gocache-hurd-gvisor"),
+			"GO_EXPORT": envDefault(cell, "GO_EXPORT", filepath.Join(cache, "gvisor-go-export")),
+			"GOCACHE":   envDefault(cell, "GOCACHE", "/tmp/opencode/gocache-hurd-gvisor"),
 		}, script); err != nil {
 			return err
 		}
 	}
-	imageTar := os.Getenv("HURDBOX_PODMAN_IMAGE_TAR")
+	imageTar := CellValue(cell, "HURDBOX_PODMAN_IMAGE_TAR")
 	if imageTar == "" {
 		imageTar = filepath.Join(cache, "agent-image.tar")
 	}
 	if !fileExists(imageTar) {
-		image := envDefault("HURDBOX_AGENT_IMAGE", "hurdbox-agent:latest")
+		image := envDefault(cell, "HURDBOX_AGENT_IMAGE", "hurdbox-agent:latest")
 		if err := runLogged(ctx, logPath, "docker", "build", "-t", image, filepath.Join(vm.env.Root, "image", "agent")); err != nil {
 			return err
 		}
@@ -205,8 +205,8 @@ func deployPodman(ctx context.Context, vm *VM, cell *state.Cell) error {
 		}
 	}
 	install := filepath.Join(vm.scratch, "state", "cells", cell.ID, "podman-install.sh")
-	minFree := envPositiveDefault("HURDBOX_PODMAN_MIN_FREE_MB", 256)
-	warnFree := envPositiveDefault("HURDBOX_PODMAN_WARN_FREE_MB", 512)
+	minFree := envPositiveDefault(cell, "HURDBOX_PODMAN_MIN_FREE_MB", 256)
+	warnFree := envPositiveDefault(cell, "HURDBOX_PODMAN_WARN_FREE_MB", 512)
 	if err := atomicfile.Write(install, []byte(podmanInstallScript), 0o700); err != nil {
 		return err
 	}
@@ -234,8 +234,8 @@ func checkPodmanSpace(ctx context.Context, vm *VM, cell *state.Cell) error {
 	if err != nil {
 		return fmt.Errorf("could not parse free space on /opt/hurdbox: %q", output)
 	}
-	minFree := envPositiveDefault("HURDBOX_PODMAN_MIN_FREE_MB", 256)
-	warnFree := envPositiveDefault("HURDBOX_PODMAN_WARN_FREE_MB", 512)
+	minFree := envPositiveDefault(cell, "HURDBOX_PODMAN_MIN_FREE_MB", 256)
+	warnFree := envPositiveDefault(cell, "HURDBOX_PODMAN_WARN_FREE_MB", 512)
 	if free < minFree {
 		return fmt.Errorf("podman preflight: %d MB free on /opt/hurdbox, below required %d MB (use an aux disk or smaller image)", free, minFree)
 	}
@@ -266,15 +266,15 @@ func fileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-func envDefault(name, fallback string) string {
-	if value := os.Getenv(name); value != "" {
+func envDefault(cell *state.Cell, name, fallback string) string {
+	if value := CellValue(cell, name); value != "" {
 		return value
 	}
 	return fallback
 }
 
-func envPositiveDefault(name string, fallback int) int {
-	if value := envPositive(name); value > 0 {
+func envPositiveDefault(cell *state.Cell, name string, fallback int) int {
+	if value := RequestPositive(cell.Env, name); value > 0 {
 		return value
 	}
 	return fallback

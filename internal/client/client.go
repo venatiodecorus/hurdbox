@@ -105,10 +105,18 @@ func (c *Client) Stop(force bool) error {
 }
 
 func (c *Client) Agents() ([]agent.Info, error) {
+	return c.AgentsDir(os.Getenv("HURDBOX_AGENTS_DIR"))
+}
+
+func (c *Client) AgentsDir(dir string) ([]agent.Info, error) {
 	var response struct {
 		Agents []agent.Info `json:"agents"`
 	}
-	err := c.do(http.MethodGet, "/v1/agents", nil, &response)
+	path := "/v1/agents"
+	if dir != "" {
+		path += "?dir=" + url.QueryEscape(dir)
+	}
+	err := c.do(http.MethodGet, path, nil, &response)
 	return response.Agents, err
 }
 

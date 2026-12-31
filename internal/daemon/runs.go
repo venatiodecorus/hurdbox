@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/creack/pty"
@@ -29,9 +31,13 @@ type agentRun struct {
 	request     api.RunRequest
 	command     *exec.Cmd
 	terminal    *os.File
+	input       io.WriteCloser
+	stdinClosed bool
 	log         *os.File
-	subscribers map[int]chan stream.Frame
-	nextSub     int
+	history     []stream.Frame
+	historyBase int
+	historySize int
+	changed     chan struct{}
 	attached    bool
 	started     bool
 	manager     *lifecycle.Manager
@@ -45,12 +51,16 @@ func (d *Daemon) agentsEndpoint(w http.ResponseWriter, r *http.Request) {
 		d.error(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET required")
 		return
 	}
-	d.json(w, http.StatusOK, map[string]any{"agents": agent.Sorted(d.agentManifests())})
+	d.json(w, http.StatusOK, map[string]any{"agents": agent.Sorted(d.agentManifests(r.URL.Query().Get("dir")))})
 }
 
-func (d *Daemon) agentManifests() map[string]agent.Info {
+func (d *Daemon) agentManifests(overrides ...string) map[string]agent.Info {
 	dirs := []string{filepath.Join(d.options.Environment.Root, "agents.d"), filepath.Join(d.options.ConfigDir, "agents")}
-	if custom := os.Getenv("HURDBOX_AGENTS_DIR"); custom != "" {
+	custom := os.Getenv("HURDBOX_AGENTS_DIR")
+	if len(overrides) > 0 && overrides[0] != "" {
+		custom = overrides[0]
+	}
+	if custom != "" {
 		dirs = append(dirs, custom)
 	}
 	return agent.LoadDirs(dirs...)
@@ -73,7 +83,7 @@ func (d *Daemon) runsCollection(w http.ResponseWriter, r *http.Request) {
 			d.error(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
-		manifests := d.agentManifests()
+		manifests := d.agentManifests(request.AgentsDir)
 		info, ok := manifests[request.Agent]
 		if !ok || info.Error != "" {
 			d.error(w, http.StatusNotFound, "agent_not_found", "agent not found or invalid: "+request.Agent)
@@ -93,12 +103,24 @@ func (d *Daemon) runsCollection(w http.ResponseWriter, r *http.Request) {
 		}
 		run := &agentRun{record: api.Run{ID: randomID(), CellID: "agent-" + request.Agent + "-" + randomID(), Agent: request.Agent,
 			Args: append([]string(nil), request.Args...), State: "starting", CreatedAt: time.Now().UTC()},
-			manifest: info.Manifest, request: request, subscribers: map[int]chan stream.Frame{}, manager: d.lifecycle, ring: d.events, done: make(chan struct{})}
+			manifest: info.Manifest, request: request, manager: d.lifecycle, ring: d.events, changed: make(chan struct{}), done: make(chan struct{})}
 		d.mu.Lock()
 		if d.runs == nil {
 			d.runs = map[string]*agentRun{}
 		}
 		d.runs[run.record.ID] = run
+		if len(d.runs) > 100 {
+			var oldest string
+			for id, candidate := range d.runs {
+				if candidate.record.EndedAt == nil {
+					continue
+				}
+				if oldest == "" || candidate.record.CreatedAt.Before(d.runs[oldest].record.CreatedAt) {
+					oldest = id
+				}
+			}
+			delete(d.runs, oldest)
+		}
 		d.mu.Unlock()
 		d.events.Publish("run.started", run.record.CellID, map[string]any{"run_id": run.record.ID, "agent": request.Agent})
 		go d.startAgentRun(run)
@@ -137,11 +159,10 @@ func (d *Daemon) runItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) startAgentRun(run *agentRun) {
-	defer d.downRunCell(run.record.CellID)
 	request := run.request
 	backend := request.Backend
 	if backend == "" {
-		backend = state.Backend(os.Getenv("HURDBOX_CELL"))
+		backend = state.Backend(lifecycle.RequestValue(request.Env, "HURDBOX_CELL"))
 	}
 	if backend == "" {
 		cfg, _ := d.config.Get()
@@ -149,7 +170,7 @@ func (d *Daemon) startAgentRun(run *agentRun) {
 	}
 	argv, err := run.manifest.CommandFor(backend)
 	if err != nil {
-		run.finishError(err)
+		d.completeRunError(run, err)
 		return
 	}
 	workspace := request.Workspace
@@ -165,10 +186,10 @@ func (d *Daemon) startAgentRun(run *agentRun) {
 	upCtx, cancel := context.WithTimeout(d.runCtx, 15*time.Minute)
 	cell, err := d.lifecycle.Up(upCtx, api.CreateCellRequest{Name: run.record.CellID, Kind: state.KindAgent,
 		Workspace: workspace, Mountpoint: mountpoint, Backend: backend, Policy: request.Policy,
-		PolicyFile: request.PolicyFile, Resources: resources, StageScript: run.manifest.Stage})
+		PolicyFile: request.PolicyFile, Resources: resources, Env: request.Env, StageScript: run.manifest.Stage})
 	cancel()
 	if err != nil {
-		run.finishError(err)
+		d.completeRunError(run, err)
 		return
 	}
 	remote := "export OPENAI_API_KEY=dummy\n" +
@@ -179,10 +200,10 @@ func (d *Daemon) startAgentRun(run *agentRun) {
 		remote += run.manifest.Prelude + "\n"
 	}
 	remote += "exec " + lifecycle.ShellJoin(append(argv, request.Args...))
-	command, _, err := d.lifecycle.PrepareExec(cell.ID, api.ExecRequest{Command: remote, TTY: true,
+	command, _, err := d.lifecycle.PrepareExec(cell.ID, api.ExecRequest{Command: remote, TTY: request.TTY,
 		Cols: request.Cols, Rows: request.Rows, Workdir: cell.Mountpoint, Env: run.manifest.Env})
 	if err != nil {
-		run.finishError(err)
+		d.completeRunError(run, err)
 		return
 	}
 	cols, rows := request.Cols, request.Rows
@@ -195,32 +216,72 @@ func (d *Daemon) startAgentRun(run *agentRun) {
 	logPath := filepath.Join(d.options.Scratch, "state", "cells", cell.ID, "logs", "agent.log")
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
-		run.finishError(err)
+		d.completeRunError(run, err)
 		return
 	}
 	run.mu.Lock()
 	run.log = logFile
 	run.mu.Unlock()
-	terminal, err := pty.StartWithSize(command, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
-	if err != nil {
-		run.finishError(err)
-		return
+	var output sync.WaitGroup
+	if request.TTY {
+		terminal, startErr := pty.StartWithSize(command, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
+		if startErr != nil {
+			d.completeRunError(run, startErr)
+			return
+		}
+		run.mu.Lock()
+		run.terminal = terminal
+		run.mu.Unlock()
+		output.Add(1)
+		go func() {
+			defer output.Done()
+			run.copyOutput(terminal, stream.Output, d.events)
+		}()
+	} else {
+		stdin, pipeErr := command.StdinPipe()
+		if pipeErr != nil {
+			d.completeRunError(run, pipeErr)
+			return
+		}
+		stdout, pipeErr := command.StdoutPipe()
+		if pipeErr != nil {
+			d.completeRunError(run, pipeErr)
+			return
+		}
+		stderr, pipeErr := command.StderrPipe()
+		if pipeErr != nil {
+			d.completeRunError(run, pipeErr)
+			return
+		}
+		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if startErr := command.Start(); startErr != nil {
+			d.completeRunError(run, startErr)
+			return
+		}
+		run.setInput(stdin)
+		output.Add(2)
+		go func() {
+			defer output.Done()
+			run.copyOutput(stdout, stream.Output, d.events)
+		}()
+		go func() {
+			defer output.Done()
+			run.copyOutput(stderr, stream.Stderr, d.events)
+		}()
 	}
 	run.mu.Lock()
 	run.command = command
-	run.terminal = terminal
 	run.started = true
 	run.record.State = "running"
 	run.mu.Unlock()
 	d.lifecycle.ChangeRuns(cell.ID, 1)
 	d.events.Publish("run.started", cell.ID, map[string]any{"run_id": run.record.ID, "state": "running"})
-	outputDone := make(chan struct{})
-	go func() {
-		run.copyOutput(terminal, d.events)
-		close(outputDone)
-	}()
-	err = command.Wait()
-	<-outputDone
+	if request.TTY {
+		err = command.Wait()
+		output.Wait()
+	} else {
+		err = waitWithDrain(command, &output)
+	}
 	code := 0
 	if err != nil {
 		code = 1
@@ -229,16 +290,16 @@ func (d *Daemon) startAgentRun(run *agentRun) {
 			code = exitError.ExitCode()
 		}
 	}
-	run.finish(code, "")
+	d.completeRun(run, code, "")
 }
 
-func (r *agentRun) copyOutput(terminal *os.File, ring *events.Ring) {
+func (r *agentRun) copyOutput(reader io.Reader, frameType byte, ring *events.Ring) {
 	buffer := make([]byte, 32*1024)
 	for {
-		count, err := terminal.Read(buffer)
+		count, err := reader.Read(buffer)
 		if count > 0 {
 			chunk := append([]byte(nil), buffer[:count]...)
-			r.appendOutput(chunk)
+			r.appendOutput(frameType, chunk)
 			ring.Publish("run.output", r.record.CellID, map[string]any{"run_id": r.record.ID, "output": string(chunk)})
 		}
 		if err != nil {
@@ -247,23 +308,37 @@ func (r *agentRun) copyOutput(terminal *os.File, ring *events.Ring) {
 	}
 }
 
-func (r *agentRun) appendOutput(chunk []byte) {
+func (r *agentRun) appendOutput(frameType byte, chunk []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.log != nil {
 		_, _ = r.log.Write(chunk)
 	}
-	for _, subscriber := range r.subscribers {
-		select {
-		case subscriber <- stream.Frame{Type: stream.Output, Payload: chunk}:
-		default:
-		}
+	r.history = append(r.history, stream.Frame{Type: frameType, Payload: append([]byte(nil), chunk...)})
+	r.historySize += len(chunk)
+	for r.historySize > 8<<20 && len(r.history) > 1 {
+		r.historySize -= len(r.history[0].Payload)
+		r.history[0].Payload = nil
+		r.history = r.history[1:]
+		r.historyBase++
 	}
+	close(r.changed)
+	r.changed = make(chan struct{})
 }
 
-func (r *agentRun) finishError(err error) {
-	r.appendOutput([]byte("hurdbox: " + err.Error() + "\n"))
-	r.finish(1, err.Error())
+func (d *Daemon) completeRunError(run *agentRun, err error) {
+	run.appendOutput(stream.Output, []byte("hurdbox: "+err.Error()+"\n"))
+	d.completeRun(run, 1, err.Error())
+}
+
+func (d *Daemon) completeRun(run *agentRun, code int, message string) {
+	if err := d.downRunCell(run.record.CellID); err != nil {
+		if message != "" {
+			message += "; "
+		}
+		message += "cell teardown failed: " + err.Error()
+	}
+	run.finish(code, message)
 }
 
 func (r *agentRun) finish(code int, message string) {
@@ -271,7 +346,7 @@ func (r *agentRun) finish(code int, message string) {
 		r.mu.Lock()
 		now := time.Now().UTC()
 		r.record.State = "exited"
-		if message != "" {
+		if message != "" && code != 0 {
 			r.record.State = "failed"
 		}
 		r.record.ExitCode = &code
@@ -279,6 +354,10 @@ func (r *agentRun) finish(code int, message string) {
 		r.record.Error = message
 		if r.terminal != nil {
 			_ = r.terminal.Close()
+		}
+		if r.input != nil {
+			_ = r.input.Close()
+			r.input = nil
 		}
 		if r.log != nil {
 			_ = r.log.Close()
@@ -300,15 +379,46 @@ func (r *agentRun) snapshot() api.Run {
 	return r.record
 }
 
-func (d *Daemon) downRunCell(id string) {
-	if _, ok := d.cells.Get(id); !ok {
+func (r *agentRun) historySince(index int) ([]stream.Frame, int, <-chan struct{}, bool, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	gap := index < r.historyBase
+	if gap {
+		index = r.historyBase
+	}
+	if index > r.historyBase+len(r.history) {
+		index = r.historyBase + len(r.history)
+	}
+	start := index - r.historyBase
+	frames := append([]stream.Frame(nil), r.history[start:]...)
+	return frames, r.historyBase + len(r.history), r.changed, r.record.EndedAt != nil, gap
+}
+
+func (r *agentRun) closeStdin() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stdinClosed = true
+	if r.input != nil {
+		_ = r.input.Close()
+		r.input = nil
+	}
+}
+
+func (r *agentRun) setInput(input io.WriteCloser) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stdinClosed {
+		_ = input.Close()
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer cancel()
-		if err := d.lifecycle.Down(ctx, id); err != nil {
-			d.events.Publish("daemon.warning", id, map[string]any{"message": "agent cell teardown failed", "error": err.Error()})
-		}
-	}()
+	r.input = input
+}
+
+func (d *Daemon) downRunCell(id string) error {
+	if _, ok := d.cells.Get(id); !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	return d.lifecycle.Down(ctx, id)
 }

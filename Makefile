@@ -8,7 +8,7 @@ VM      := scripts/vm.sh
 
 .DEFAULT_GOAL := help
 .DELETE_ON_ERROR:
-.PHONY: help build test-core test-core-cli test-go-subhurd test-go-podman test-go-agent test-go-tui test-go-matrix vm-up vm-down vm-status vm-list vm-run vm-ssh vm-deploy-subhurd agent-image test-proxy test-sandbox-egress test-sandbox-podman-cli test-sandbox-crash test-sandbox-wedge test-agent test-agents test-podman-egress test-podman-cli test-podman-agent test-podman-agents test-podman-crash test-podman-wedge test-podman-capacity test-podman
+.PHONY: help build test-core test-core-cli test-go-subhurd test-go-podman test-go-agent test-go-tui test-go-matrix test-go-egress test-go-crash test-go-wedge test-go-capacity test-go-agent-pi test-go-agent-crush vm-up vm-down vm-status vm-list vm-run vm-ssh vm-deploy-subhurd agent-image test-proxy test-sandbox-egress test-sandbox-podman-cli test-sandbox-crash test-sandbox-wedge test-agent test-agents test-podman-egress test-podman-cli test-podman-agent test-podman-agents test-podman-crash test-podman-wedge test-podman-capacity test-podman
 
 help: ## show this help
 	@sed -n 's/^\([a-zA-Z0-9_-]*\):[^#]*##[[:space:]]*/\1: /p' $(MAKEFILE_LIST) | column -t -s:
@@ -34,7 +34,25 @@ test-go-agent: build ## verify Go agent manifests, proxying, exit status and rea
 test-go-tui: build ## smoke-test the real Bubble Tea interface
 	bash tests/test-go-tui.sh
 
-test-go-matrix: test-core test-core-cli test-go-subhurd test-go-podman test-go-agent test-go-tui ## run the current Go host-core gate matrix
+test-go-egress: build ## verify restricted egress, proxy policy and outside-workspace rejection
+	bash tests/test-go-egress.sh
+
+test-go-crash: build ## verify cleanup after a killed subhurd VM
+	bash tests/test-go-crash.sh
+
+test-go-wedge: build ## verify keepalive and cleanup after a frozen subhurd VM
+	bash tests/test-go-wedge.sh
+
+test-go-capacity: build ## verify Podman preflight, failed-start reset, aux disk and down reset
+	bash tests/test-go-podman-capacity.sh
+
+test-go-agent-pi: build ## exercise real Pi against the deterministic fake provider
+	bash tests/test-go-agent-request.sh pi
+
+test-go-agent-crush: build ## exercise real Crush against the deterministic fake provider
+	bash tests/test-go-agent-request.sh crush
+
+test-go-matrix: test-core test-core-cli test-go-egress test-go-subhurd test-go-podman test-go-agent test-go-tui test-go-crash test-go-wedge test-go-capacity test-go-agent-pi test-go-agent-crush ## run the current Go host-core gate matrix
 	@true
 
 vm-up: ## boot a throwaway VM (VM_NAME selects the instance; default hurdkit packages image, MODE=rumpdisk)

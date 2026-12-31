@@ -65,6 +65,8 @@ func Stop(ref state.ProcessRef, grace time.Duration) error {
 	if err := syscall.Kill(ref.PID, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
 		return err
 	}
+	// A stopped QEMU cannot handle SIGTERM until it is continued.
+	_ = syscall.Kill(ref.PID, syscall.SIGCONT)
 	deadline := time.Now().Add(grace)
 	for time.Now().Before(deadline) {
 		if !Alive(ref) {
