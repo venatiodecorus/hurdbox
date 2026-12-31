@@ -8,10 +8,19 @@ VM      := scripts/vm.sh
 
 .DEFAULT_GOAL := help
 .DELETE_ON_ERROR:
-.PHONY: help vm-up vm-down vm-status vm-list vm-run vm-ssh vm-deploy-subhurd agent-image test-proxy test-sandbox-egress test-sandbox-podman-cli test-sandbox-crash test-sandbox-wedge test-agent test-agents test-podman-egress test-podman-cli test-podman-agent test-podman-agents test-podman-crash test-podman-wedge test-podman-capacity test-podman
+.PHONY: help build test-core test-core-cli vm-up vm-down vm-status vm-list vm-run vm-ssh vm-deploy-subhurd agent-image test-proxy test-sandbox-egress test-sandbox-podman-cli test-sandbox-crash test-sandbox-wedge test-agent test-agents test-podman-egress test-podman-cli test-podman-agent test-podman-agents test-podman-crash test-podman-wedge test-podman-capacity test-podman
 
 help: ## show this help
 	@sed -n 's/^\([a-zA-Z0-9_-]*\):[^#]*##[[:space:]]*/\1: /p' $(MAKEFILE_LIST) | column -t -s:
+
+build: ## build the Go CLI/daemon as bin/hurdbox-go (legacy CLI remains bin/hurdbox)
+	go build -trimpath -o bin/hurdbox-go ./cmd/hurdbox
+
+test-core: ## run Go host-core unit and in-process daemon tests
+	go test ./...
+
+test-core-cli: build ## smoke-test the real Go binary, detached auto-start and restart
+	bash tests/test-go-core-cli.sh
 
 vm-up: ## boot a throwaway VM (VM_NAME selects the instance; default hurdkit packages image, MODE=rumpdisk)
 	$(VM) up

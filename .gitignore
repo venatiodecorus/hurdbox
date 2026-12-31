@@ -1,3 +1,6 @@
+# Go transition build output; bin/hurdbox remains the legacy CLI during migration.
+/bin/hurdbox-go
+
 # Run evidence — dated, regenerated at will, never committed.
 results/
 

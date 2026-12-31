@@ -237,38 +237,20 @@ forks and the temporary `patches/` directory has been removed:
 - The Hurd boot priority fallback is in the Hurd fork.
 - The hkproc priority API fix is in `../hkproc-fork`.
 
-**Phase F — TUI and host-core binary (future; trigger: sbx-style TUI).**
-Keep the bash/CLI glue until the TUI becomes the next major feature; the host
-layer is still a thin set of synchronous commands over QEMU/SSH/9p/credproxy,
-and a rewrite now would mostly move that glue around. A TUI changes the
-requirements to long-lived state, live log/event streams, safe concurrent
-mutation of cells/ports/relays/VMs, structured status/config, and reliable
-process reaping — an event loop and supervision that shell scripts handle
-poorly. Do not have the TUI shell out to synchronous bash commands: it would
-block the UI, leak partial cleanup on errors, and depend on scraping text.
-
-When the TUI is started, transition incrementally:
-1. Define the host-core contract: `up`, `down`, `run`, `enter`, `status`,
-   `list`, `policy`, `secret`; a machine-readable state-directory schema; and
-   event/log locations. Add machine-readable status output to the current CLI
-   first if useful.
-2. Give a daemon/binary ownership of VM boot, cell allocation, 9p/proxy/relay
-   supervision, cleanup, and event emission. The CLI and TUI become clients;
-   the TUI connects over a Unix socket and subscribes to events rather than
-   running commands per action.
-3. Keep clean boundaries while migrating: `credproxy.py` can remain a
-   standalone subprocess with its audit log; VM/deploy helpers can stay behind
-   the core or move piecemeal.
-4. Port commands with the existing `test-proxy`, `test-agent`, `egress`,
-   `crash`, and `wedge` suites as the behavioral specification, keeping them
-   green throughout.
-
-Language: Go is the default fit for a self-contained host binary (static
-build, Unix sockets, process supervision, Bubble Tea TUI); Rust is reasonable
-if stronger systems guarantees are wanted. Python/Textual is the fastest TUI
-prototype and matches `credproxy.py`, but packaging a single binary and
-process supervision are less natural. The binary runs host-side on Linux only,
-so Hurd compatibility is not a constraint.
+**Phase F — TUI and host-core binary (next; spec agreed).**
+Agreed spec: [docs/host-core-spec.md](docs/host-core-spec.md). Replaces the
+Bash CLI/lifecycle scripts and Python proxy/policy with a Go host binary
+(`bin/hurdbox`): per-`$SCRATCH` auto-started daemon owning cells, VMs, services,
+proxy/relays, agent runs, health, events/logs, and config/policy/secrets;
+HTTP/JSON + SSE over a Unix socket with an upgraded PTY stream endpoint;
+versioned state schema, dynamic host ports, adopt/reconcile on daemon restart;
+both subhurd and Podman backends from the start; multi-cell/multi-client and
+concurrent sessions; Go credential proxy/policy with TOML config + separate
+0600 secrets; TOML agent manifests with shell prelude/stage hooks; Bubble Tea
+TUI with suspend-and-handover PTY sessions, logs/events, policy/secrets editor,
+and create-cell/resource forms. Existing integration matrices are the gate
+spec, rewritten black-box; fake VM drivers cover unit tests. Implementation
+order and resolved decisions are in the spec.
 
 
 **Phase G — Podman container backend (experimental; done 2026-12-30).**
