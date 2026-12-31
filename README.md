@@ -256,6 +256,7 @@ make test-go-agent-crush       # real Crush on subhurd
 make test-go-podman-agent-pi   # real Pi on Podman
 make test-go-podman-agent-crush # real Crush on Podman
 make test-go-tui               # real Bubble Tea PTY smoke test
+make test-go-tui-create        # linked-worktree create/down regression
 make test-go-matrix            # full matrix on both backends
 ```
 

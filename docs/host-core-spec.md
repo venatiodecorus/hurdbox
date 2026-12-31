@@ -59,6 +59,13 @@ adopted.
   Bubble Tea PTY smoke test. The CLI is now `bin/hurdbox`; legacy lifecycle,
   proxy, config, and old integration harness files are removed.
 
+Post-completion regression: linked-worktree TUI creation initially resolved
+hurdkit under `.worktrees/`. Sibling discovery now follows the worktree `.git`
+pointer while keeping assets in the current worktree; `test-go-tui-create`
+exercises the original no-`HURDBOX_ROOT` TUI create/down flow. Form submission
+also mutated a value copy and left the create screen open; submission now closes
+the form immediately and shows a busy state, with a stub-API regression test.
+
 Additional fixes and regressions covered after those gates:
 
 - Noninteractive agent stdin EOF is latched until pipe creation, PTY is used only

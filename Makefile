@@ -8,14 +8,14 @@ VM      := scripts/vm.sh
 
 .DEFAULT_GOAL := help
 .DELETE_ON_ERROR:
-.PHONY: help build test test-core test-core-cli test-proxy test-go-subhurd test-go-podman test-go-agent test-go-tui test-go-egress test-go-podman-egress test-go-crash test-go-podman-crash test-go-wedge test-go-podman-wedge test-go-capacity test-go-agent-pi test-go-agent-crush test-go-podman-agent test-go-podman-agent-pi test-go-podman-agent-crush test-go-matrix vm-up vm-down vm-status vm-list vm-run vm-ssh
+.PHONY: help build test test-core test-core-cli test-proxy test-go-subhurd test-go-podman test-go-agent test-go-tui test-go-tui-create test-go-egress test-go-podman-egress test-go-crash test-go-podman-crash test-go-wedge test-go-podman-wedge test-go-capacity test-go-agent-pi test-go-agent-crush test-go-podman-agent test-go-podman-agent-pi test-go-podman-agent-crush test-go-matrix vm-up vm-down vm-status vm-list vm-run vm-ssh
 
 help: ## show this help
 	@sed -n 's/^\([a-zA-Z0-9_-]*\):[^#]*##[[:space:]]*/\1: /p' $(MAKEFILE_LIST) | column -t -s:
 
 build: ## build the Go CLI/daemon/TUI as bin/hurdbox
 	@tmp=bin/.hurdbox.tmp.$$$$; \
-	go build -trimpath -o "$$tmp" ./cmd/hurdbox && \
+	go build -trimpath -ldflags "-X main.version=$$(git describe --always --dirty 2>/dev/null || echo dev)" -o "$$tmp" ./cmd/hurdbox && \
 	mv -f "$$tmp" bin/hurdbox
 
 test: test-core ## run all fast unit tests
@@ -43,6 +43,9 @@ test-go-podman-agent: build ## verify Go agent manifests, proxying and reattach 
 
 test-go-tui: build ## smoke-test the real Bubble Tea interface
 	bash tests/test-go-tui.sh
+
+test-go-tui-create: build ## verify real TUI create/down from a linked worktree
+	bash tests/test-go-tui-create.sh
 
 test-go-egress: build ## verify subhurd restricted egress, proxy policy and workspace rejection
 	bash tests/test-go-egress.sh
@@ -77,7 +80,7 @@ test-go-podman-agent-pi: build ## exercise real Pi in a Podman cell against the 
 test-go-podman-agent-crush: build ## exercise real Crush in a Podman cell against the fake provider
 	HURDBOX_CELL=podman bash tests/test-go-agent-request.sh crush
 
-test-go-matrix: test-core test-core-cli test-go-egress test-go-podman-egress test-go-subhurd test-go-podman test-go-agent test-go-podman-agent test-go-tui test-go-crash test-go-podman-crash test-go-wedge test-go-podman-wedge test-go-capacity test-go-agent-pi test-go-agent-crush test-go-podman-agent-pi test-go-podman-agent-crush ## run the full Go host-core gate matrix on both backends
+test-go-matrix: test-core test-core-cli test-go-egress test-go-podman-egress test-go-subhurd test-go-podman test-go-agent test-go-podman-agent test-go-tui test-go-tui-create test-go-crash test-go-podman-crash test-go-wedge test-go-podman-wedge test-go-capacity test-go-agent-pi test-go-agent-crush test-go-podman-agent-pi test-go-podman-agent-crush ## run the full Go host-core gate matrix on both backends
 	@true
 
 vm-up: ## developer only: boot a throwaway debug VM (VM_NAME selects the instance)

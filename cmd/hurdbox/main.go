@@ -29,7 +29,7 @@ import (
 	"golang.org/x/term"
 )
 
-const version = "dev"
+var version = "dev"
 
 type usageError string
 
@@ -104,7 +104,7 @@ func runDaemon(args []string) error {
 		defer stop()
 		return daemon.Run(ctx, daemon.Options{Scratch: scratchDir(), ConfigDir: configDir(), Version: version})
 	}
-	c := client.New(scratchDir(), configDir())
+	c := client.New(scratchDir(), configDir(), version)
 	switch args[0] {
 	case "status":
 		rest := args[1:]
@@ -162,7 +162,7 @@ func runConfig(args []string) error {
 		if len(rest) != 0 {
 			return usageError("usage: hurdbox config show [--json]")
 		}
-		c := client.New(scratchDir(), configDir())
+		c := client.New(scratchDir(), configDir(), version)
 		if err := c.Ensure(); err != nil {
 			return err
 		}
@@ -192,7 +192,7 @@ func runPolicy(args []string) error {
 	if len(args) == 0 {
 		return usageError("usage: hurdbox config policy allow|deny HOST | preset [PRESET] | default allow|deny | list")
 	}
-	c := client.New(scratchDir(), configDir())
+	c := client.New(scratchDir(), configDir(), version)
 	if err := c.Ensure(); err != nil {
 		return err
 	}
@@ -277,7 +277,7 @@ func runSecret(args []string) error {
 	if len(args) == 0 {
 		return usageError("usage: hurdbox config secret set|list|delete [HOST]")
 	}
-	c := client.New(scratchDir(), configDir())
+	c := client.New(scratchDir(), configDir(), version)
 	if err := c.Ensure(); err != nil {
 		return err
 	}
@@ -330,7 +330,7 @@ func runAgent(args []string) error {
 	if len(args) == 0 {
 		return usageError("usage: hurdbox agent run|list|runs|attach ...")
 	}
-	c := client.New(scratchDir(), configDir())
+	c := client.New(scratchDir(), configDir(), version)
 	if err := c.Ensure(); err != nil {
 		return err
 	}
@@ -458,7 +458,7 @@ func runSandbox(args []string) error {
 	if len(args) == 0 {
 		return usageError("usage: hurdbox sandbox up|down|run|enter|status|list")
 	}
-	c := client.New(scratchDir(), configDir())
+	c := client.New(scratchDir(), configDir(), version)
 	if err := c.Ensure(); err != nil {
 		return err
 	}
@@ -717,7 +717,7 @@ func promptWorkspacePolicy(workspace string) (string, error) {
 }
 
 func runTUI() error {
-	c := client.New(scratchDir(), configDir())
+	c := client.New(scratchDir(), configDir(), version)
 	if err := c.Ensure(); err != nil {
 		return err
 	}

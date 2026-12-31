@@ -22,6 +22,14 @@ entry has a corresponding issue in the owning fork repository.
 - Noninteractive agent runs use pipes instead of a PTY (Hurd Node stdio
   compatibility) and latch early client EOF until the late-created stdin pipe
   exists, preventing startup hangs after slow VM boots.
+- Worktree TUI creation initially resolved sibling checkouts under
+  `.worktrees/` and failed to find hurdkit's 9p server. Repository discovery now
+  follows the linked worktree's `.git` pointer for siblings while keeping
+  manifests/assets in the current worktree; a real TUI create/down PTY gate
+  reproduces the original failure without `HURDBOX_ROOT`.
+- Form submission mutated a value copy, leaving the create screen open after
+  the request. Submission now closes the form immediately, exposes a busy state,
+  and is covered by a stub-API test asserting exactly one config save and Up.
 - Concurrent independent daemons could choose the same 9p or QEMU SSH port
   before either listener bound. Startup now retries with a fresh allocation,
   including QEMU's `Could not set up host forwarding rule` error form.
@@ -40,6 +48,8 @@ entry has a corresponding issue in the owning fork repository.
 - `make build` writes a temporary binary and atomically renames it, avoiding
   `Text file busy` failures when rebuilding while a daemon is running. Temp
   names are unique per invocation so parallel matrix builds cannot race.
+- The client checks the daemon's build version after upgrades and gives a clear
+  restart instruction instead of silently reusing old code.
 - Agent attach replay/subscriber delivery could duplicate or drop output,
   stdin writes could block run completion under the run lock, and `Wait` could
   close pipes before their final output drained. Ordered in-memory history,

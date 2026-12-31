@@ -24,9 +24,10 @@ import (
 )
 
 type Client struct {
-	Scratch   string
-	ConfigDir string
-	http      *http.Client
+	Scratch      string
+	ConfigDir    string
+	BuildVersion string
+	http         *http.Client
 }
 
 type APIError struct {
@@ -37,13 +38,17 @@ type APIError struct {
 
 func (e *APIError) Error() string { return e.Message }
 
-func New(scratch, configDir string) *Client {
+func New(scratch, configDir string, buildVersion ...string) *Client {
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(scratch, "daemon.sock"))
 		},
 	}
-	return &Client{Scratch: scratch, ConfigDir: configDir, http: &http.Client{Transport: transport}}
+	client := &Client{Scratch: scratch, ConfigDir: configDir, http: &http.Client{Transport: transport}}
+	if len(buildVersion) > 0 {
+		client.BuildVersion = buildVersion[0]
+	}
+	return client
 }
 
 func (c *Client) Status() (api.Status, error) {
@@ -193,6 +198,9 @@ func (c *Client) validate(status api.Status) error {
 	}
 	if config.CanonicalPath(status.ConfigDir) != config.CanonicalPath(c.ConfigDir) {
 		return fmt.Errorf("running daemon uses config %s, not %s; run hurdbox daemon stop before changing HURDBOX_CONFIG", status.ConfigDir, c.ConfigDir)
+	}
+	if c.BuildVersion != "" && status.Version != c.BuildVersion {
+		return fmt.Errorf("running daemon build %q differs from client build %q; run hurdbox daemon stop, then retry", status.Version, c.BuildVersion)
 	}
 	return nil
 }

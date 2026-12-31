@@ -30,28 +30,71 @@ func DefaultEnvironment() (Environment, error) {
 	if err != nil {
 		return Environment{}, err
 	}
+	return environmentForExecutable(executable)
+}
+
+func environmentForExecutable(executable string) (Environment, error) {
 	root := os.Getenv("HURDBOX_ROOT")
 	if root == "" {
 		root = filepath.Dir(filepath.Dir(executable))
 	}
-	root, err = filepath.Abs(root)
+	root, err := filepath.Abs(root)
 	if err != nil {
 		return Environment{}, err
 	}
+	siblingRoot := root
+	if os.Getenv("HURDBOX_ROOT") == "" {
+		siblingRoot = primaryRepoRoot(root)
+	}
 	env := Environment{Root: root, Binary: executable}
-	env.HURDKIT = sibling(root, "HURDKIT", "hurdkit")
-	env.HURD = sibling(root, "HURD", "hurd")
-	env.SUBHURD = sibling(root, "SUBHURD", "subhurd-fork")
-	env.OVERLAYFS = sibling(root, "OVERLAYFS", "overlayfs")
-	env.PODMAN = sibling(root, "PODMAN", "podman")
-	env.GVISOR = sibling(root, "GVISOR", "gvisor")
-	env.HURDGo = sibling(root, "HURDBOX_HURD_GO", "hurdkit-go")
+	env.HURDKIT = sibling(siblingRoot, "HURDKIT", "hurdkit")
+	env.HURD = sibling(siblingRoot, "HURD", "hurd")
+	env.SUBHURD = sibling(siblingRoot, "SUBHURD", "subhurd-fork")
+	env.OVERLAYFS = sibling(siblingRoot, "OVERLAYFS", "overlayfs")
+	env.PODMAN = sibling(siblingRoot, "PODMAN", "podman")
+	env.GVISOR = sibling(siblingRoot, "GVISOR", "gvisor")
+	env.HURDGo = sibling(siblingRoot, "HURDBOX_HURD_GO", "hurdkit-go")
 	if value := os.Getenv("HURDBOX_HURD_CC"); value != "" {
 		env.HURDCC = value
 	} else {
 		env.HURDCC = filepath.Join(os.Getenv("HOME"), "opt", "x86_64-gnu", "bin", "x86_64-gnu-gcc")
 	}
 	return env, nil
+}
+
+// primaryRepoRoot resolves the main checkout behind a linked worktree. Assets
+// remain rooted at the current worktree; only sibling checkouts use this path.
+func primaryRepoRoot(root string) string {
+	gitPath := filepath.Join(root, ".git")
+	info, err := os.Stat(gitPath)
+	if err != nil {
+		return root
+	}
+	if info.IsDir() {
+		return root
+	}
+	data, err := os.ReadFile(gitPath)
+	if err != nil {
+		return root
+	}
+	line := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0])
+	gitdir, ok := strings.CutPrefix(line, "gitdir:")
+	if !ok {
+		return root
+	}
+	gitdir = strings.TrimSpace(gitdir)
+	if !filepath.IsAbs(gitdir) {
+		gitdir = filepath.Join(root, gitdir)
+	}
+	for dir := filepath.Clean(gitdir); ; dir = filepath.Dir(dir) {
+		if filepath.Base(dir) == ".git" {
+			return filepath.Dir(dir)
+		}
+		next := filepath.Dir(dir)
+		if next == dir {
+			return root
+		}
+	}
 }
 
 func sibling(root, variable, fallback string) string {

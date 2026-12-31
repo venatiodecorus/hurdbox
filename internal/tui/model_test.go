@@ -1,13 +1,17 @@
 package tui
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/venatiodecorus/hurdbox/internal/agent"
 	"github.com/venatiodecorus/hurdbox/internal/api"
 	"github.com/venatiodecorus/hurdbox/internal/client"
+	"github.com/venatiodecorus/hurdbox/internal/config"
+	"github.com/venatiodecorus/hurdbox/internal/events"
 	"github.com/venatiodecorus/hurdbox/internal/state"
 )
 
@@ -62,6 +66,31 @@ func updateModel(t *testing.T, model Model, message tea.Msg) Model {
 	return updated.(Model)
 }
 
+func TestFormSubmissionCallsDaemon(t *testing.T) {
+	stub := &stubAPI{}
+	model := NewModel(stub)
+	model.config = config.Default()
+	model.revision = 1
+	model.form = newCellForm(model.config, "/tmp/workspace")
+	for range 6 {
+		model, _ = model.key(tea.KeyMsg{Type: tea.KeyTab})
+	}
+	model, cmd := model.key(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("enter on last field returned no submit command")
+	}
+	message := cmd()
+	if message.(actionMsg).err != nil {
+		t.Fatal(message.(actionMsg).err)
+	}
+	if stub.saved != 1 || stub.ups != 1 {
+		t.Fatalf("SaveConfig calls=%d Up calls=%d", stub.saved, stub.ups)
+	}
+	if model.form != nil {
+		t.Fatal("form still open after submit")
+	}
+}
+
 func TestAddRecent(t *testing.T) {
 	values := addRecent([]string{"/a", "/b"}, "/b")
 	if len(values) != 2 || values[0] != "/b" || values[1] != "/a" {
@@ -74,4 +103,38 @@ func TestAddRecent(t *testing.T) {
 	if len(values) != 10 {
 		t.Fatalf("recent cap = %d", len(values))
 	}
+}
+
+type stubAPI struct {
+	saved int
+	ups   int
+}
+
+func (s *stubAPI) Status() (api.Status, error)  { return api.Status{}, nil }
+func (s *stubAPI) Cells() ([]state.Cell, error) { return nil, nil }
+func (s *stubAPI) Up(api.CreateCellRequest) (state.Cell, error) {
+	s.ups++
+	return state.Cell{Name: "cell-test"}, nil
+}
+func (s *stubAPI) Down(string) error                                     { return nil }
+func (s *stubAPI) Agents() ([]agent.Info, error)                         { return nil, nil }
+func (s *stubAPI) Runs() ([]api.Run, error)                              { return nil, nil }
+func (s *stubAPI) StartRun(api.RunRequest) (api.Run, error)              { return api.Run{}, nil }
+func (s *stubAPI) AttachRun(string) (*client.Session, error)             { return nil, nil }
+func (s *stubAPI) Exec(string, api.ExecRequest) (*client.Session, error) { return nil, nil }
+func (s *stubAPI) Config() (config.Config, uint64, error)                { return config.Default(), 1, nil }
+func (s *stubAPI) SaveConfig(config.Config, uint64) (uint64, error) {
+	s.saved++
+	return 2, nil
+}
+func (s *stubAPI) SecretHosts() ([]string, error)      { return nil, nil }
+func (s *stubAPI) SetSecret(string, string) error      { return nil }
+func (s *stubAPI) DeleteSecret(string) error           { return nil }
+func (s *stubAPI) LogStreams(string) ([]string, error) { return nil, nil }
+func (s *stubAPI) Log(string, string) (string, error)  { return "", nil }
+func (s *stubAPI) Events(context.Context, uint64) (<-chan events.Event, error) {
+	return make(chan events.Event), nil
+}
+func (s *stubAPI) FollowLog(context.Context, string, string) (<-chan client.LogLine, error) {
+	return make(chan client.LogLine), nil
 }

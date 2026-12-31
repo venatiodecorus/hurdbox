@@ -75,7 +75,7 @@ func (m Model) updateForm(msg tea.KeyMsg) (Model, tea.Cmd) {
 		m.form = nil
 		return m, nil
 	case "ctrl+s":
-		return m, m.submitForm
+		return m.submitCurrentForm()
 	case "ctrl+r":
 		if form.kind == "cell" && len(m.config.UI.RecentWorkspaces) > 0 {
 			form.recent = (form.recent + 1) % len(m.config.UI.RecentWorkspaces)
@@ -84,7 +84,7 @@ func (m Model) updateForm(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m, nil
 	case "tab", "down", "enter":
 		if msg.String() == "enter" && form.focused == len(form.inputs)-1 {
-			return m, m.submitForm
+			return m.submitCurrentForm()
 		}
 		form.focused = (form.focused + 1) % len(form.inputs)
 		return m, form.focus()
@@ -97,9 +97,18 @@ func (m Model) updateForm(msg tea.KeyMsg) (Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m Model) submitForm() tea.Msg {
+func (m Model) submitCurrentForm() (Model, tea.Cmd) {
 	form := m.form
 	m.form = nil
+	if form.kind == "cell" {
+		m.busy = "creating cell"
+	} else {
+		m.busy = "starting " + form.kind
+	}
+	return m, func() tea.Msg { return m.submitForm(form) }
+}
+
+func (m Model) submitForm(form *formModel) tea.Msg {
 	values := map[string]string{}
 	for i, label := range form.labels {
 		values[label] = strings.TrimSpace(form.inputs[i].Value())
