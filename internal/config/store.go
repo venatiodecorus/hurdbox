@@ -19,11 +19,19 @@ type secretsFile struct {
 
 // Store owns live configuration and secrets for a daemon.
 type Store struct {
-	mu       sync.RWMutex
-	dir      string
-	config   Config
-	secrets  map[string]string
-	revision uint64
+	mu           sync.RWMutex
+	dir          string
+	config       Config
+	secrets      map[string]string
+	revision     uint64
+	configStamp  fileStamp
+	secretsStamp fileStamp
+}
+
+type fileStamp struct {
+	exists  bool
+	modTime int64
+	size    int64
 }
 
 func NewStore(dir string) (*Store, error) {
@@ -35,7 +43,10 @@ func NewStore(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir, config: cfg, secrets: secrets, revision: 1}, nil
+	store := &Store{dir: dir, config: cfg, secrets: secrets, revision: 1}
+	store.configStamp = stampFile(dir + "/config.toml")
+	store.secretsStamp = stampFile(dir + "/secrets.toml")
+	return store, nil
 }
 
 func (s *Store) Dir() string { return s.dir }
@@ -57,6 +68,7 @@ func (s *Store) Save(cfg Config) (uint64, error) {
 		return 0, err
 	}
 	s.config = cfg.Normalized()
+	s.configStamp = stampFile(s.dir + "/config.toml")
 	s.revision++
 	return s.revision, nil
 }
@@ -111,6 +123,7 @@ func (s *Store) saveSecretsLocked(updated map[string]string) error {
 		return err
 	}
 	s.secrets = updated
+	s.secretsStamp = stampFile(s.dir + "/secrets.toml")
 	s.revision++
 	return nil
 }
@@ -162,4 +175,38 @@ func cloneSecrets(in map[string]string) map[string]string {
 		out[host] = value
 	}
 	return out
+}
+
+// Reload picks up direct, atomic edits to config and secrets files. Invalid
+// replacements leave the last known-good snapshot active and return an error.
+func (s *Store) Reload() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	configStamp := stampFile(s.dir + "/config.toml")
+	secretsStamp := stampFile(s.dir + "/secrets.toml")
+	if configStamp == s.configStamp && secretsStamp == s.secretsStamp {
+		return nil
+	}
+	cfg, err := Load(s.dir + "/config.toml")
+	if err != nil {
+		return err
+	}
+	secrets, err := loadSecrets(s.dir + "/secrets.toml")
+	if err != nil {
+		return err
+	}
+	s.config = cfg
+	s.secrets = secrets
+	s.configStamp = configStamp
+	s.secretsStamp = secretsStamp
+	s.revision++
+	return nil
+}
+
+func stampFile(path string) fileStamp {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fileStamp{}
+	}
+	return fileStamp{exists: true, modTime: info.ModTime().UnixNano(), size: info.Size()}
 }

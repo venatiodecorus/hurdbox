@@ -8,7 +8,7 @@ VM      := scripts/vm.sh
 
 .DEFAULT_GOAL := help
 .DELETE_ON_ERROR:
-.PHONY: help build test-core test-core-cli vm-up vm-down vm-status vm-list vm-run vm-ssh vm-deploy-subhurd agent-image test-proxy test-sandbox-egress test-sandbox-podman-cli test-sandbox-crash test-sandbox-wedge test-agent test-agents test-podman-egress test-podman-cli test-podman-agent test-podman-agents test-podman-crash test-podman-wedge test-podman-capacity test-podman
+.PHONY: help build test-core test-core-cli test-go-subhurd test-go-podman test-go-agent test-go-tui test-go-matrix vm-up vm-down vm-status vm-list vm-run vm-ssh vm-deploy-subhurd agent-image test-proxy test-sandbox-egress test-sandbox-podman-cli test-sandbox-crash test-sandbox-wedge test-agent test-agents test-podman-egress test-podman-cli test-podman-agent test-podman-agents test-podman-crash test-podman-wedge test-podman-capacity test-podman
 
 help: ## show this help
 	@sed -n 's/^\([a-zA-Z0-9_-]*\):[^#]*##[[:space:]]*/\1: /p' $(MAKEFILE_LIST) | column -t -s:
@@ -21,6 +21,21 @@ test-core: ## run Go host-core unit and in-process daemon tests
 
 test-core-cli: build ## smoke-test the real Go binary, detached auto-start and restart
 	bash tests/test-go-core-cli.sh
+
+test-go-subhurd: build ## verify Go subhurd up/run/enter/restart/down on a real VM
+	bash tests/test-go-subhurd.sh
+
+test-go-podman: build ## verify Go Podman same-path workspace, tmpfs, TTY and cleanup
+	bash tests/test-go-podman.sh
+
+test-go-agent: build ## verify Go agent manifests, proxying, exit status and reattach
+	bash tests/test-go-agent.sh
+
+test-go-tui: build ## smoke-test the real Bubble Tea interface
+	bash tests/test-go-tui.sh
+
+test-go-matrix: test-core test-core-cli test-go-subhurd test-go-podman test-go-agent test-go-tui ## run the current Go host-core gate matrix
+	@true
 
 vm-up: ## boot a throwaway VM (VM_NAME selects the instance; default hurdkit packages image, MODE=rumpdisk)
 	$(VM) up

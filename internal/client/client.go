@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/venatiodecorus/hurdbox/internal/agent"
 	"github.com/venatiodecorus/hurdbox/internal/api"
 	"github.com/venatiodecorus/hurdbox/internal/config"
 	"github.com/venatiodecorus/hurdbox/internal/state"
@@ -63,6 +64,16 @@ func (c *Client) Cell(id string) (state.Cell, error) {
 	return cell, err
 }
 
+func (c *Client) Up(request api.CreateCellRequest) (state.Cell, error) {
+	var cell state.Cell
+	err := c.do(http.MethodPost, "/v1/cells", request, &cell)
+	return cell, err
+}
+
+func (c *Client) Down(id string) error {
+	return c.do(http.MethodDelete, "/v1/cells/"+url.PathEscape(id), nil, nil)
+}
+
 func (c *Client) Config() (config.Config, uint64, error) {
 	var response api.ConfigResponse
 	err := c.do(http.MethodGet, "/v1/config", nil, &response)
@@ -91,6 +102,26 @@ func (c *Client) DeleteSecret(host string) error {
 
 func (c *Client) Stop(force bool) error {
 	return c.do(http.MethodPost, "/v1/daemon/stop", api.StopRequest{Force: force}, nil)
+}
+
+func (c *Client) Agents() ([]agent.Info, error) {
+	var response struct {
+		Agents []agent.Info `json:"agents"`
+	}
+	err := c.do(http.MethodGet, "/v1/agents", nil, &response)
+	return response.Agents, err
+}
+
+func (c *Client) Runs() ([]api.Run, error) {
+	var response api.RunsResponse
+	err := c.do(http.MethodGet, "/v1/runs", nil, &response)
+	return response.Runs, err
+}
+
+func (c *Client) StartRun(request api.RunRequest) (api.Run, error) {
+	var run api.Run
+	err := c.do(http.MethodPost, "/v1/runs", request, &run)
+	return run, err
 }
 
 // Ensure starts a detached daemon when necessary and validates its identity.

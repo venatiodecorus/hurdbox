@@ -51,6 +51,7 @@ type Cell struct {
 	NineP          ServiceProcess `json:"ninep"`
 	Proxy          ServiceProcess `json:"proxy"`
 	RelayDir       string         `json:"relay_dir,omitempty"`
+	StageScript    string         `json:"-"`
 	Runtime        BackendRuntime `json:"runtime"`
 	ActiveRuns     int            `json:"active_runs"`
 	ActiveSessions int            `json:"active_sessions"`

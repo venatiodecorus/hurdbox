@@ -1,0 +1,43 @@
+name = "crush"
+description = "Crush coding agent on its native Hurd port or Linux Podman build"
+stage = "crush-stage.sh"
+masks = []
+
+prelude = '''
+mkdir -p "$CRUSH_GLOBAL_CONFIG" "$CRUSH_GLOBAL_DATA" "$CRUSH_CACHE_DIR" "$CRUSH_DATA_DIR"
+chmod 700 "$CRUSH_GLOBAL_CONFIG" "$CRUSH_GLOBAL_DATA" "$CRUSH_CACHE_DIR" "$CRUSH_DATA_DIR"
+cat >"$CRUSH_GLOBAL_CONFIG/crush.json" <<CONFIG
+{
+  "providers": {
+    "openai": {
+      "base_url": "$HURDBOX_PROXY_URL/api.openai.com/v1",
+      "api_key": "$OPENAI_API_KEY"
+    },
+    "anthropic": {
+      "base_url": "$HURDBOX_PROXY_URL/api.anthropic.com",
+      "api_key": "$ANTHROPIC_API_KEY"
+    }
+  },
+  "options": {
+    "disable_provider_auto_update": true,
+    "disable_metrics": true
+  }
+}
+CONFIG
+chmod 600 "$CRUSH_GLOBAL_CONFIG/crush.json"
+'''
+
+[env]
+CRUSH_GLOBAL_CONFIG = "/tmp/hurdbox-crush/config"
+CRUSH_GLOBAL_DATA = "/tmp/hurdbox-crush/data"
+CRUSH_CACHE_DIR = "/tmp/hurdbox-crush/cache"
+CRUSH_DATA_DIR = "/tmp/hurdbox-crush/project"
+CRUSH_DISABLE_PROVIDER_AUTO_UPDATE = "1"
+CRUSH_DISABLE_METRICS = "1"
+DO_NOT_TRACK = "1"
+
+[subhurd]
+cmd = ["/opt/hurdbox/agents/crush/bin/crush-hurd"]
+
+[podman]
+cmd = ["/opt/hurdbox/agents/crush/bin/crush"]

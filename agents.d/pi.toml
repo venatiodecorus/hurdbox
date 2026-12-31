@@ -1,0 +1,29 @@
+name = "pi"
+description = "Pi coding agent on Hurd Node.js or the Podman Linux image"
+stage = "pi-stage.sh"
+masks = []
+
+prelude = '''
+mkdir -p "$PI_CODING_AGENT_DIR"
+chmod 700 "$PI_CODING_AGENT_DIR"
+cat >"$PI_CODING_AGENT_DIR/models.json" <<MODELS
+{
+  "providers": {
+    "openai": { "baseUrl": "$HURDBOX_PROXY_URL/api.openai.com/v1" },
+    "anthropic": { "baseUrl": "$HURDBOX_PROXY_URL/api.anthropic.com" }
+  }
+}
+MODELS
+chmod 600 "$PI_CODING_AGENT_DIR/models.json"
+'''
+
+[env]
+PI_OFFLINE = "1"
+PI_TELEMETRY = "0"
+PI_CODING_AGENT_DIR = "/tmp/hurdbox-pi"
+
+[subhurd]
+cmd = ["/opt/hurdbox/agents/pi/node/bin/node", "/opt/hurdbox/agents/pi/modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"]
+
+[podman]
+cmd = ["/usr/local/bin/node", "/opt/hurdbox/agents/pi/modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"]

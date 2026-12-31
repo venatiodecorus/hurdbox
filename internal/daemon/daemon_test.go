@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -129,6 +130,66 @@ func TestStopRefusesLiveCellsUnlessForced(t *testing.T) {
 	if err := c.Stop(false); err == nil {
 		t.Fatal("expected live-cell stop refusal")
 	}
+	if err := c.Stop(true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("forced stop timed out")
+	}
+}
+
+func TestCellLogListReadAndFollow(t *testing.T) {
+	scratch := t.TempDir()
+	store, err := state.NewStore(filepath.Join(scratch, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cell := state.Cell{ID: "demo", Name: "demo", Kind: state.KindManual, Backend: state.BackendSubhurd, Workspace: t.TempDir(), Mountpoint: "/workspace"}
+	if err := store.Create(cell); err != nil {
+		t.Fatal(err)
+	}
+	logDir := filepath.Join(scratch, "state", "cells", "demo", "logs")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(logDir, "test.log")
+	if err := os.WriteFile(logPath, []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, _, done := startDaemon(t, scratch, filepath.Join(t.TempDir(), "config"))
+	conn, err := net.Dial("unix", filepath.Join(scratch, "daemon.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fmt.Fprint(conn, "GET /v1/cells/demo/logs?stream=test&follow=1 HTTP/1.1\r\nHost: hurdbox\r\n\r\n")
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	scanner := bufio.NewScanner(conn)
+	readEvent := func() bool {
+		for scanner.Scan() {
+			if scanner.Text() == "event: log" {
+				return scanner.Scan() && strings.Contains(scanner.Text(), `"line"`)
+			}
+		}
+		return false
+	}
+	if !readEvent() {
+		t.Fatalf("initial log event missing: %v", scanner.Err())
+	}
+	file, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = file.WriteString("two\n")
+	file.Close()
+	if !readEvent() {
+		t.Fatalf("appended log event missing: %v", scanner.Err())
+	}
+	conn.Close()
 	if err := c.Stop(true); err != nil {
 		t.Fatal(err)
 	}

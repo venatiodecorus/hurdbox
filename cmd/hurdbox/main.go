@@ -10,16 +10,22 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/venatiodecorus/hurdbox/internal/api"
 	"github.com/venatiodecorus/hurdbox/internal/client"
 	"github.com/venatiodecorus/hurdbox/internal/config"
 	"github.com/venatiodecorus/hurdbox/internal/daemon"
+	"github.com/venatiodecorus/hurdbox/internal/lifecycle"
+	"github.com/venatiodecorus/hurdbox/internal/proxy"
+	"github.com/venatiodecorus/hurdbox/internal/state"
+	"github.com/venatiodecorus/hurdbox/internal/tui"
 	"golang.org/x/term"
 )
 
@@ -31,6 +37,10 @@ func (e usageError) Error() string { return string(e) }
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
+		var exit *client.ExitError
+		if errors.As(err, &exit) {
+			os.Exit(exit.Code)
+		}
 		fmt.Fprintln(os.Stderr, "hurdbox:", err)
 		var usage usageError
 		if errors.As(err, &usage) {
@@ -70,15 +80,21 @@ func run(args []string) error {
 		return runSandbox(args)
 	case "tui":
 		return runTUI()
-	case "agent", "agents":
-		return fmt.Errorf("agent manifests are not implemented yet")
+	case "agent":
+		return runAgent(args)
+	case "agents":
+		return runAgent(append([]string{"list"}, args...))
 	case "_relay":
 		if len(args) != 2 {
 			return usageError("usage: hurdbox _relay HOST PORT")
 		}
 		return relay(args[0], args[1])
+	case "_proxy":
+		return runProxy(args)
+	case "_vm-helper":
+		return runVMHelper(args)
 	default:
-		return usageError(fmt.Sprintf("unknown command %q", command))
+		return runAgent(append([]string{"run", command}, args...))
 	}
 }
 
@@ -310,6 +326,132 @@ func runSecret(args []string) error {
 	}
 }
 
+func runAgent(args []string) error {
+	if len(args) == 0 {
+		return usageError("usage: hurdbox agent run|list|runs|attach ...")
+	}
+	c := client.New(scratchDir(), configDir())
+	if err := c.Ensure(); err != nil {
+		return err
+	}
+	switch args[0] {
+	case "list":
+		rest := args[1:]
+		jsonOutput := takeFlag(&rest, "--json")
+		if len(rest) != 0 {
+			return usageError("usage: hurdbox agent list [--json]")
+		}
+		agents, err := c.Agents()
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return writeJSON(agents)
+		}
+		for _, info := range agents {
+			if info.Error != "" {
+				fmt.Printf("%s (invalid: %s)\n", info.Manifest.Name, info.Error)
+			} else {
+				fmt.Printf("%s\t%s\n", info.Manifest.Name, info.Manifest.Description)
+			}
+		}
+		return nil
+	case "runs":
+		rest := args[1:]
+		jsonOutput := takeFlag(&rest, "--json")
+		if len(rest) != 0 {
+			return usageError("usage: hurdbox agent runs [--json]")
+		}
+		runs, err := c.Runs()
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return writeJSON(api.RunsResponse{Runs: runs})
+		}
+		for _, run := range runs {
+			fmt.Printf("%s\t%s\t%s\t%s\n", run.ID, run.Agent, run.CellID, run.State)
+		}
+		return nil
+	case "attach":
+		if len(args) != 2 {
+			return usageError("usage: hurdbox agent attach RUN_ID")
+		}
+		session, err := c.AttachRun(args[1])
+		if err != nil {
+			return err
+		}
+		defer session.Close()
+		return client.AttachTerminal(session, term.IsTerminal(int(os.Stdin.Fd())))
+	case "run":
+		flags := flag.NewFlagSet("agent run", flag.ContinueOnError)
+		request := api.RunRequest{}
+		backend := flags.String("backend", "", "subhurd or podman")
+		policy := flags.String("policy", "", "workspace policy preset")
+		policyFile := flags.String("policy-file", "", "per-cell policy file")
+		workspace := flags.String("workspace", "", "workspace directory")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() < 1 {
+			return usageError("usage: hurdbox agent run [--backend B] [--policy P] [--workspace DIR] AGENT [ARGS...]")
+		}
+		request.Agent = flags.Arg(0)
+		request.Args = flags.Args()[1:]
+		request.Backend = state.Backend(*backend)
+		request.Policy = *policy
+		request.PolicyFile = *policyFile
+		request.Workspace = *workspace
+		if request.Workspace == "" {
+			request.Workspace, _ = os.Getwd()
+		}
+		request.TTY = term.IsTerminal(int(os.Stdin.Fd()))
+		if request.TTY {
+			request.Cols, request.Rows, _ = term.GetSize(int(os.Stdin.Fd()))
+		}
+		run, err := c.StartRun(request)
+		if err != nil {
+			var apiErr *client.APIError
+			if errors.As(err, &apiErr) && apiErr.Code == "policy_required" {
+				preset, promptErr := promptWorkspacePolicy(request.Workspace)
+				if promptErr != nil {
+					return promptErr
+				}
+				if err := saveWorkspacePreset(c, request.Workspace, preset); err != nil {
+					return err
+				}
+				request.Policy = preset
+				run, err = c.StartRun(request)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		session, err := c.AttachRun(run.ID)
+		if err != nil {
+			return err
+		}
+		defer session.Close()
+		return client.AttachTerminal(session, request.TTY)
+	default:
+		return usageError("unknown agent command")
+	}
+}
+
+func saveWorkspacePreset(c *client.Client, workspace, preset string) error {
+	cfg, revision, err := c.Config()
+	if err != nil {
+		return err
+	}
+	workspace = config.CanonicalPath(workspace)
+	if cfg.Workspaces == nil {
+		cfg.Workspaces = map[string]config.Workspace{}
+	}
+	cfg.Workspaces[workspace] = config.Workspace{Preset: preset}
+	_, err = c.SaveConfig(cfg, revision)
+	return err
+}
+
 func runSandbox(args []string) error {
 	if len(args) == 0 {
 		return usageError("usage: hurdbox sandbox up|down|run|enter|status|list")
@@ -351,11 +493,224 @@ func runSandbox(args []string) error {
 		}
 		fmt.Printf("%s: %s backend=%s health=%s workspace=%s\n", cell.Name, cell.State, cell.Backend, cell.Health, cell.Workspace)
 		return nil
-	case "up", "down", "run", "enter":
-		return fmt.Errorf("sandbox %s is not implemented yet; the subhurd backend milestone is next", args[0])
+	case "up":
+		return runSandboxUp(c, args[1:])
+	case "down":
+		if len(args) != 2 {
+			return usageError("usage: hurdbox sandbox down NAME")
+		}
+		if err := c.Down(args[1]); err != nil {
+			return err
+		}
+		fmt.Printf("sandbox: down (%s)\n", args[1])
+		return nil
+	case "run":
+		return runSandboxExec(c, args[1:], false)
+	case "enter":
+		return runSandboxExec(c, args[1:], true)
 	default:
 		return usageError("unknown sandbox command")
 	}
+}
+
+func runSandboxExec(c *client.Client, args []string, enter bool) error {
+	request := api.ExecRequest{TTY: enter || term.IsTerminal(int(os.Stdin.Fd()))}
+	if enter {
+		if len(args) != 1 {
+			return usageError("usage: hurdbox sandbox enter NAME")
+		}
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			return fmt.Errorf("sandbox enter requires a TTY")
+		}
+	} else {
+		if len(args) == 0 {
+			return usageError("usage: hurdbox sandbox run NAME CMD [ARGS...]")
+		}
+	}
+	cellName := args[0]
+	args = args[1:]
+	if !enter {
+		if len(args) == 0 {
+			return usageError("usage: hurdbox sandbox run NAME CMD [ARGS...]")
+		}
+		if len(args) == 1 {
+			request.Command = args[0]
+		} else {
+			request.Command = lifecycle.ShellJoin(args)
+		}
+	}
+	if request.TTY {
+		cols, rows, err := term.GetSize(int(os.Stdin.Fd()))
+		if err == nil {
+			request.Cols, request.Rows = cols, rows
+		}
+	}
+	cell, err := c.Cell(cellName)
+	if err != nil {
+		return err
+	}
+	request.Workdir = cell.Mountpoint
+	session, err := c.Exec(cellName, request)
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+	return client.AttachTerminal(session, request.TTY)
+}
+
+func runSandboxUp(c *client.Client, args []string) error {
+	var request api.CreateCellRequest
+	var positionals []string
+	jsonOutput := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		next := func() (string, error) {
+			i++
+			if i >= len(args) {
+				return "", usageError("missing value for " + arg)
+			}
+			return args[i], nil
+		}
+		var err error
+		switch arg {
+		case "--json":
+			jsonOutput = true
+		case "--backend":
+			value, e := next()
+			err = e
+			request.Backend = state.Backend(value)
+		case "--policy":
+			request.Policy, err = next()
+		case "--policy-file":
+			request.PolicyFile, err = next()
+		case "--mask-file":
+			var path string
+			path, err = next()
+			if err == nil {
+				request.Resources.Masks, err = readMasks(path)
+			}
+		case "--cpu", "--ram", "--aux-disk-gb":
+			var value string
+			value, err = next()
+			if err != nil {
+				break
+			}
+			number, parseErr := strconv.Atoi(value)
+			if parseErr != nil {
+				return usageError("invalid integer for " + arg)
+			}
+			switch arg {
+			case "--cpu":
+				request.Resources.CPUNum = number
+			case "--ram":
+				request.Resources.RAMMB = number
+			case "--aux-disk-gb":
+				request.Resources.AuxDiskGB = number
+			}
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return usageError("unknown sandbox up flag " + arg)
+			}
+			positionals = append(positionals, arg)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if len(positionals) < 1 || len(positionals) > 3 {
+		return usageError("usage: hurdbox sandbox up NAME [DIR [MOUNTPOINT]] [flags]")
+	}
+	request.Name = positionals[0]
+	request.Kind = state.KindManual
+	if len(positionals) > 1 {
+		request.Workspace = positionals[1]
+	} else {
+		request.Workspace, _ = os.Getwd()
+	}
+	if len(positionals) > 2 {
+		request.Mountpoint = positionals[2]
+	}
+	cell, err := c.Up(request)
+	if err != nil {
+		var apiErr *client.APIError
+		if errors.As(err, &apiErr) && apiErr.Code == "policy_required" {
+			preset, promptErr := promptWorkspacePolicy(request.Workspace)
+			if promptErr != nil {
+				return promptErr
+			}
+			cfg, revision, configErr := c.Config()
+			if configErr != nil {
+				return configErr
+			}
+			workspace := config.CanonicalPath(request.Workspace)
+			if cfg.Workspaces == nil {
+				cfg.Workspaces = map[string]config.Workspace{}
+			}
+			cfg.Workspaces[workspace] = config.Workspace{Preset: preset}
+			if _, configErr = c.SaveConfig(cfg, revision); configErr != nil {
+				return configErr
+			}
+			request.Policy = preset
+			cell, err = c.Up(request)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if jsonOutput {
+		return writeJSON(cell)
+	}
+	fmt.Printf("sandbox: up (%s, %s -> %s)\n", cell.Name, cell.Workspace, cell.Mountpoint)
+	return nil
+}
+
+func readMasks(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var masks []string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !filepath.IsAbs(line) {
+			return nil, fmt.Errorf("mask path must be absolute: %s", line)
+		}
+		masks = append(masks, line)
+	}
+	return masks, nil
+}
+
+func promptWorkspacePolicy(workspace string) (string, error) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return "", fmt.Errorf("new workspace %s requires --policy allow-all|default-allowlist|deny-all (or HURDBOX_PROXY_POLICY) in non-interactive use", workspace)
+	}
+	fmt.Fprintf(os.Stderr, "hurdbox: new workspace: %s\n", workspace)
+	fmt.Fprintln(os.Stderr, "hurdbox: select a network security posture:")
+	fmt.Fprintln(os.Stderr, "  1) allow-all          all outbound traffic allowed")
+	fmt.Fprintln(os.Stderr, "  2) default-allowlist  default deny, common AI provider endpoints allowed")
+	fmt.Fprintln(os.Stderr, "  3) deny-all           all outbound traffic denied unless explicitly allowed")
+	reader := bufio.NewReader(os.Stdin)
+	for range 3 {
+		fmt.Fprint(os.Stderr, "hurdbox: choice [2]: ")
+		choice, err := reader.ReadString('\n')
+		if err != nil {
+			return "", fmt.Errorf("could not read policy choice; use --policy")
+		}
+		switch strings.TrimSpace(choice) {
+		case "", "2", "default-allowlist":
+			return "default-allowlist", nil
+		case "1", "allow-all":
+			return "allow-all", nil
+		case "3", "deny-all":
+			return "deny-all", nil
+		default:
+			fmt.Fprintln(os.Stderr, "hurdbox: invalid choice")
+		}
+	}
+	return "", fmt.Errorf("too many invalid policy choices")
 }
 
 func runTUI() error {
@@ -363,12 +718,9 @@ func runTUI() error {
 	if err := c.Ensure(); err != nil {
 		return err
 	}
-	status, err := c.Status()
-	if err != nil {
-		return err
-	}
-	fmt.Printf("hurdbox TUI is not implemented yet; daemon is running (pid %d, %d cells).\n", status.PID, status.CellCount)
-	return nil
+	program := tea.NewProgram(tui.NewModel(c), tea.WithAltScreen())
+	_, err := program.Run()
+	return err
 }
 
 func readSecret(host string) (string, error) {
@@ -393,6 +745,100 @@ func readSecret(host string) (string, error) {
 		return "", fmt.Errorf("empty secret")
 	}
 	return value, nil
+}
+
+func runVMHelper(args []string) error {
+	flags := flag.NewFlagSet("_vm-helper", flag.ContinueOnError)
+	port := flags.Int("ssh-port", 0, "VM SSH port")
+	key := flags.String("key", "", "VM SSH private key")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	args = flags.Args()
+	if *port <= 0 || *key == "" || len(args) < 1 {
+		return usageError("usage: hurdbox _vm-helper --ssh-port N --key PATH put|get|run|putdir ...")
+	}
+	sshArgs := []string{"-i", *key, "-p", strconv.Itoa(*port), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+		"-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR"}
+	run := func(name string, commandArgs ...string) error {
+		command := exec.Command(name, commandArgs...)
+		command.Stdout = os.Stdout
+		command.Stderr = os.Stderr
+		return command.Run()
+	}
+	switch args[0] {
+	case "put", "get":
+		if len(args) != 3 {
+			return usageError("usage: _vm-helper put LOCAL REMOTE | get REMOTE LOCAL")
+		}
+		scpArgs := []string{"-q", "-i", *key, "-P", strconv.Itoa(*port), "-o", "StrictHostKeyChecking=no",
+			"-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "IdentitiesOnly=yes"}
+		if args[0] == "put" {
+			scpArgs = append(scpArgs, args[1], "root@127.0.0.1:"+args[2])
+		} else {
+			scpArgs = append(scpArgs, "root@127.0.0.1:"+args[1], args[2])
+		}
+		return run("scp", scpArgs...)
+	case "run":
+		if len(args) < 2 {
+			return usageError("usage: _vm-helper run CMD [ARGS...]")
+		}
+		command := args[1]
+		if len(args) > 2 {
+			command = lifecycle.ShellJoin(args[1:])
+		}
+		return run("ssh", append(sshArgs, "root@127.0.0.1", command)...)
+	case "putdir":
+		if len(args) != 3 {
+			return usageError("usage: _vm-helper putdir LOCAL_DIR REMOTE_DIR")
+		}
+		tar := exec.Command("tar", "-C", args[1], "-cf", "-", ".")
+		ssh := exec.Command("ssh", append(sshArgs, "root@127.0.0.1", "mkdir -p "+lifecycle.ShellJoin([]string{args[2]})+" && tar -C "+lifecycle.ShellJoin([]string{args[2]})+" -xf -")...)
+		pipe, err := ssh.StdinPipe()
+		if err != nil {
+			return err
+		}
+		tar.Stdout = pipe
+		tar.Stderr = os.Stderr
+		ssh.Stdout = os.Stdout
+		ssh.Stderr = os.Stderr
+		if err := tar.Start(); err != nil {
+			return err
+		}
+		if err := ssh.Start(); err != nil {
+			return err
+		}
+		tarErr := tar.Wait()
+		pipe.Close()
+		sshErr := ssh.Wait()
+		if tarErr != nil {
+			return tarErr
+		}
+		return sshErr
+	default:
+		return usageError("unknown _vm-helper action")
+	}
+}
+
+func runProxy(args []string) error {
+	flags := flag.NewFlagSet("_proxy", flag.ContinueOnError)
+	options := proxy.CommandOptions{}
+	flags.StringVar(&options.Listen, "listen", "127.0.0.1:0", "loopback listen address")
+	flags.StringVar(&options.ReadyFile, "ready-file", "", "write actual listen address here")
+	flags.StringVar(&options.ConfigDir, "config-dir", configDir(), "hurdbox config directory")
+	flags.StringVar(&options.Workspace, "workspace", "", "canonical cell workspace")
+	flags.StringVar(&options.Preset, "policy", os.Getenv("HURDBOX_PROXY_POLICY"), "workspace preset override")
+	flags.StringVar(&options.PolicyFile, "policy-file", os.Getenv("HURDBOX_PROXY_POLICY_FILE"), "per-cell policy override")
+	flags.StringVar(&options.UpstreamScheme, "upstream-scheme", os.Getenv("HURDBOX_PROXY_UPSTREAM_SCHEME"), "http or https")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return usageError("usage: hurdbox _proxy --workspace PATH [--listen HOST:PORT] [--ready-file PATH]")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return proxy.Serve(ctx, options)
 }
 
 func relay(host, portText string) error {

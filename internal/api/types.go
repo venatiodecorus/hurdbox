@@ -55,3 +55,54 @@ type CellsResponse struct {
 type StopRequest struct {
 	Force bool `json:"force"`
 }
+
+type CreateCellRequest struct {
+	Name        string          `json:"name"`
+	Kind        state.Kind      `json:"kind,omitempty"`
+	Workspace   string          `json:"workspace"`
+	Mountpoint  string          `json:"mountpoint,omitempty"`
+	Backend     state.Backend   `json:"backend,omitempty"`
+	Policy      string          `json:"policy,omitempty"`
+	PolicyFile  string          `json:"policy_file,omitempty"`
+	Resources   state.Resources `json:"resources"`
+	StageScript string          `json:"stage_script,omitempty"`
+}
+
+type ExecRequest struct {
+	Command string            `json:"command"`
+	TTY     bool              `json:"tty"`
+	Cols    int               `json:"cols,omitempty"`
+	Rows    int               `json:"rows,omitempty"`
+	Workdir string            `json:"workdir,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+}
+
+type RunRequest struct {
+	Agent      string          `json:"agent"`
+	Args       []string        `json:"args,omitempty"`
+	Workspace  string          `json:"workspace"`
+	Mountpoint string          `json:"mountpoint,omitempty"`
+	Backend    state.Backend   `json:"backend,omitempty"`
+	Policy     string          `json:"policy,omitempty"`
+	PolicyFile string          `json:"policy_file,omitempty"`
+	Resources  state.Resources `json:"resources"`
+	TTY        bool            `json:"tty"`
+	Cols       int             `json:"cols,omitempty"`
+	Rows       int             `json:"rows,omitempty"`
+}
+
+type Run struct {
+	ID        string     `json:"id"`
+	CellID    string     `json:"cell_id"`
+	Agent     string     `json:"agent"`
+	Args      []string   `json:"args,omitempty"`
+	State     string     `json:"state"`
+	ExitCode  *int       `json:"exit_code,omitempty"`
+	Error     string     `json:"error,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
+}
+
+type RunsResponse struct {
+	Runs []Run `json:"runs"`
+}

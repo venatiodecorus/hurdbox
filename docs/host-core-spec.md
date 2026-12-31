@@ -31,11 +31,34 @@ existing integration tests as the behavioral reference. Host-side Linux only.
   real binary, detached auto-start, config/secret edits, secret file mode,
   clean stop, and a second auto-start with persisted config.
 
-**Still open in milestone 1:** exec/attach stream framing, fake VM/guest driver,
-real process adoption/reconciliation, detached `_proxy` lifecycle and hot
-reload, and the Bubble Tea shell. No VM-backed cell operation is implemented
-yet; no VM boots or integration VM tests have been run. Next implementation
-work is the subhurd backend in milestone 2.
+**Still open in milestone 1:** fake VM/guest driver abstractions for lifecycle unit
+tests and full daemon crash cleanup of active streams. No legacy Bash cell is
+adopted.
+
+**Verified after the initial slice:**
+
+- Exec/attach framing, PTY and non-PTY streaming, client disconnect handling,
+  detached process references, and a hot-reloading standalone `_proxy`.
+- Real subhurd gate (`tests/test-go-subhurd.sh`): up, remote exit 37,
+  stdout/stderr separation, host workspace write-back, PTY enter, forced daemon
+  restart adopting the same VM/proxy/9p PIDs, and clean down. Passed.
+- Real Podman gate (`tests/test-go-podman.sh`): same-path workspace containing
+  spaces, tmpfs `/tmp`, immediate write-back, PTY enter, and clean down. Passed.
+- Fixture agent gate (`tests/test-go-agent.sh`): TOML manifest staging,
+  prelude/env/masks, proxy credential injection/redaction, exit 37, and killing
+  the CLI then reattaching to the still-running agent before automatic cell
+  teardown. Passed.
+- TUI model tests and real PTY smoke test (`tests/test-go-tui.sh`): cells,
+  agents, runs, policy/secrets/preferences views, create forms, SSE wiring, and
+  clean tab/quit behavior. Passed.
+- Health probes and per-cell log list/read/follow APIs are implemented. Real
+  Pi/Crush provider gates, crash/wedge/capacity matrices, final CLI cutover,
+  legacy removal, and full documentation cleanup remain.
+
+Fixed during bring-up: missing cell ID and zero creation timestamp from value
+copying, an SSH ProxyCommand missing the leading `ssh`, a startup lock shared
+with the daemon, and a 20-second detach-test timeout that was shorter than a
+fresh VM boot. These fixes are covered by the unit or real-VM gates above.
 
 ## 1. Scope and resolved decisions
 

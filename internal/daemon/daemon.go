@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -21,24 +22,29 @@ import (
 	"github.com/venatiodecorus/hurdbox/internal/atomicfile"
 	"github.com/venatiodecorus/hurdbox/internal/config"
 	"github.com/venatiodecorus/hurdbox/internal/events"
+	"github.com/venatiodecorus/hurdbox/internal/lifecycle"
 	"github.com/venatiodecorus/hurdbox/internal/state"
 )
 
 type Options struct {
-	Scratch   string
-	ConfigDir string
-	Version   string
+	Scratch     string
+	ConfigDir   string
+	Version     string
+	Environment lifecycle.Environment
 }
 
 type Daemon struct {
-	options Options
-	config  *config.Store
-	cells   *state.Store
-	events  *events.Ring
-	started time.Time
-	cancel  context.CancelFunc
-	ports   *state.PortAllocator
-	mu      sync.Mutex
+	options   Options
+	config    *config.Store
+	cells     *state.Store
+	events    *events.Ring
+	started   time.Time
+	cancel    context.CancelFunc
+	ports     *state.PortAllocator
+	lifecycle *lifecycle.Manager
+	runCtx    context.Context
+	runs      map[string]*agentRun
+	mu        sync.Mutex
 }
 
 func Run(ctx context.Context, options Options) error {
@@ -75,7 +81,19 @@ func Run(ctx context.Context, options Options) error {
 	}
 	runContext, cancel := context.WithCancel(ctx)
 	defer cancel()
-	d := &Daemon{options: options, config: configStore, cells: cellStore, events: events.NewRing(4096), started: time.Now().UTC(), cancel: cancel, ports: state.NewPortAllocator()}
+	d := &Daemon{options: options, config: configStore, cells: cellStore, events: events.NewRing(4096), started: time.Now().UTC(), cancel: cancel, ports: state.NewPortAllocator(), runCtx: runContext, runs: map[string]*agentRun{}}
+	environment := options.Environment
+	if environment.Binary == "" {
+		environment, err = lifecycle.DefaultEnvironment()
+		if err != nil {
+			return err
+		}
+	}
+	d.options.Environment = environment
+	d.lifecycle = lifecycle.NewManager(options.Scratch, configStore, cellStore, d.events, d.ports, environment)
+	if err := d.lifecycle.Reconcile(runContext); err != nil {
+		return fmt.Errorf("reconcile cells: %w", err)
+	}
 	for _, cell := range cellStore.List() {
 		if cell.VM.SSHPort != 0 {
 			_ = d.ports.Restore(cell.ID, cell.VM.SSHPort)
@@ -88,6 +106,7 @@ func Run(ctx context.Context, options Options) error {
 		d.events.Publish("daemon.warning", "", map[string]any{"message": "legacy Bash cells are not adopted", "cells": legacy})
 	}
 	d.events.Publish("daemon.started", "", map[string]any{"pid": os.Getpid(), "version": options.Version})
+	go d.lifecycle.RunHealth(runContext)
 
 	socket := filepath.Join(options.Scratch, "daemon.sock")
 	_ = os.Remove(socket)
@@ -133,6 +152,9 @@ func (d *Daemon) routes() http.Handler {
 	mux.HandleFunc("/v1/secrets", d.secretsCollection)
 	mux.HandleFunc("/v1/secrets/", d.secretItem)
 	mux.HandleFunc("/v1/daemon/stop", d.stop)
+	mux.HandleFunc("/v1/agents", d.agentsEndpoint)
+	mux.HandleFunc("/v1/runs", d.runsCollection)
+	mux.HandleFunc("/v1/runs/", d.runItem)
 	return mux
 }
 
@@ -153,14 +175,44 @@ func (d *Daemon) cellsCollection(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		d.json(w, http.StatusOK, api.CellsResponse{Cells: d.cells.List()})
 	case http.MethodPost:
-		d.error(w, http.StatusNotImplemented, "not_implemented", "cell creation is implemented in the subhurd backend milestone")
+		var request api.CreateCellRequest
+		if err := decodeJSON(r, &request); err != nil {
+			d.error(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		ctx, cancel := context.WithTimeout(d.runCtx, 15*time.Minute)
+		defer cancel()
+		cell, err := d.lifecycle.Up(ctx, request)
+		if err != nil {
+			var policyRequired *lifecycle.PolicyRequiredError
+			if errors.As(err, &policyRequired) {
+				d.error(w, http.StatusConflict, "policy_required", err.Error())
+				return
+			}
+			d.error(w, http.StatusInternalServerError, "up_failed", err.Error())
+			return
+		}
+		d.json(w, http.StatusCreated, cell)
 	default:
 		d.error(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET or POST required")
 	}
 }
 
 func (d *Daemon) cellItem(w http.ResponseWriter, r *http.Request) {
-	id := r.URL.Path[len("/v1/cells/"):]
+	remainder := r.URL.Path[len("/v1/cells/"):]
+	id, action, _ := strings.Cut(remainder, "/")
+	if action == "exec" {
+		d.execCell(w, r, id)
+		return
+	}
+	if action == "logs" {
+		d.cellLogs(w, r, id)
+		return
+	}
+	if action != "" {
+		d.error(w, http.StatusNotFound, "not_found", "unknown cell endpoint")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		cell, ok := d.cells.Get(id)
@@ -170,7 +222,13 @@ func (d *Daemon) cellItem(w http.ResponseWriter, r *http.Request) {
 		}
 		d.json(w, http.StatusOK, cell)
 	case http.MethodDelete:
-		d.error(w, http.StatusNotImplemented, "not_implemented", "cell teardown is implemented in the subhurd backend milestone")
+		ctx, cancel := context.WithTimeout(d.runCtx, 3*time.Minute)
+		defer cancel()
+		if err := d.lifecycle.Down(ctx, id); err != nil {
+			d.error(w, http.StatusInternalServerError, "down_failed", err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		d.error(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET or DELETE required")
 	}
