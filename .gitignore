@@ -1,5 +1,6 @@
-# Go transition build output; bin/hurdbox remains the legacy CLI during migration.
-/bin/hurdbox-go
+# Go host binary built by make build.
+/bin/hurdbox
+/bin/.hurdbox.tmp.*
 
 # Run evidence — dated, regenerated at will, never committed.
 results/

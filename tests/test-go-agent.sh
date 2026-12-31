@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset NO_PROXY no_proxy ALL_PROXY all_proxy
-box="$PWD/bin/hurdbox-go"
+box="$PWD/bin/hurdbox"
 scratch=$(mktemp -d /tmp/opencode/hurdbox-go-agent-test.XXXXXX)
 export SCRATCH="$scratch" HURDBOX_CONFIG="$scratch/config" HURDBOX_ROOT="${HURDBOX_ROOT:-/home/tony/dev/irc/hurdbox}"
 export HURDBOX_AGENTS_DIR="$scratch/agents" HURDBOX_PROXY_UPSTREAM_SCHEME=http

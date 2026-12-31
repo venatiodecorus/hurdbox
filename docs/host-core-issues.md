@@ -34,6 +34,12 @@ entry has a corresponding issue in the owning fork repository.
   attached clients receive exit frames promptly after the final output.
 - Output history is capped at 8 MiB per run with a replay-gap marker, and only
   ended runs are evicted from the 100-entry run history.
+- Podman image references are read from the installer's dedicated ref file,
+  not parsed from combined warning output; fresh-cell SSH mount now has three
+  bounded attempts plus `showtrans` verification after a dropped first login.
+- `make build` writes a temporary binary and atomically renames it, avoiding
+  `Text file busy` failures when rebuilding while a daemon is running. Temp
+  names are unique per invocation so parallel matrix builds cannot race.
 - Agent attach replay/subscriber delivery could duplicate or drop output,
   stdin writes could block run completion under the run lock, and `Wait` could
   close pipes before their final output drained. Ordered in-memory history,

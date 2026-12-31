@@ -2,7 +2,7 @@
 # Go Podman capacity gates: preflight, failed-start reset, aux disk and down reset.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-box="$PWD/bin/hurdbox-go"
+box="$PWD/bin/hurdbox"
 scratch=$(mktemp -d /tmp/opencode/hurdbox-go-capacity.XXXXXX)
 export SCRATCH="$scratch" HURDBOX_CONFIG="$scratch/config" HURDBOX_ROOT="${HURDBOX_ROOT:-/home/tony/dev/irc/hurdbox}"
 export HURDBOX_PROXY_POLICY=allow-all HURDBOX_CELL=podman

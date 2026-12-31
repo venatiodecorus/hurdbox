@@ -1,15 +1,15 @@
 # Hurdbox Go host core, daemon, and TUI spec (Phase F)
 
-Status: implementation in progress on branch `host-core-go`. Replaces the Bash
-CLI/lifecycle scripts and Python `credproxy.py`/`policy.sh`; treats them and the
-existing integration tests as the behavioral reference. Host-side Linux only.
+Status: implemented on branch `host-core-go`. The Go binary replaces the Bash
+CLI/lifecycle scripts and Python `credproxy.py`/`policy.sh`; those legacy files
+and test harnesses are removed. Host-side Linux only.
 
 ## Implementation progress (2026-12-31)
 
 **Completed — foundations slice 1:**
 
 - Go module/package layout (`cmd/hurdbox`, `internal/{api,atomicfile,client,
-  config,daemon,events,proxy,state}`). `make build` produces `bin/hurdbox-go`;
+  config,daemon,events,proxy,state}`). `make build` produces `bin/hurdbox`;
   `bin/hurdbox` remains the legacy CLI until the backend gates are rewritten.
 - TOML config loading/validation/normalization, workspace presets, policy
   bundles/overrides/matching, revision-checked updates, and a separate 0600
@@ -51,12 +51,13 @@ adopted.
 - TUI model tests and real PTY smoke test (`tests/test-go-tui.sh`): cells,
   agents, runs, policy/secrets/preferences views, create forms, SSE wiring, and
   clean tab/quit behavior. Passed.
-- Health probes and per-cell log list/read/follow APIs are implemented. Real
-  Pi/Crush provider gates on both backends, restricted-egress on both backends,
-  crash/wedge on both backends, and Podman capacity (preflight, failed-start
-  reset, aux disk, down reset) all pass (39 s subhurd, 38 s Podman wedge).
-  Remaining: final CLI cutover, legacy removal, full documentation cleanup,
-  and one final full-matrix verification.
+- Health probes and per-cell log list/read/follow APIs are implemented. **Phase F
+  is complete:** final post-cutover verification passed for both backends —
+  restricted egress, cell up/run/enter/status/down, daemon restart adoption,
+  crash, wedge (39 s), real Pi and Crush, fixture detach/reattach, Podman
+  capacity, fast unit/race/vet checks, real-binary auto-start/restart, and the
+  Bubble Tea PTY smoke test. The CLI is now `bin/hurdbox`; legacy lifecycle,
+  proxy, config, and old integration harness files are removed.
 
 Additional fixes and regressions covered after those gates:
 

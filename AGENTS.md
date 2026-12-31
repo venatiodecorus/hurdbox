@@ -63,9 +63,9 @@ PLAN.md.
   to `hkproc-fork`). The old hand-rolled cell machinery
   (`roots/`, `scripts/bootcell.py`, the template/dd/aux-cycle flow) is retired
   — see PLAN.md's architecture table.
-- `make vm-deploy-subhurd` builds `boot` in scratch from `$HURD` (with the
-  subhurd fork's patches only) and deploys the subhurd stack.
-  Use `BOOT=/absolute/path/to/boot` to deploy an already built replacement.
+- Subhurd cell deployment is handled by the Go binary (`bin/hurdbox`), which builds
+  `boot` in scratch from `$HURD` with the subhurd fork's patches only. Set
+  `BOOT=/absolute/path/to/boot` to deploy an already built replacement.
 - Subhurd ground truth is upstream Hurd, not hurdkit (hurdkit has no subhurd code yet):
   the `boot` program, the `release/servers.boot` boot script, and `doc/hurd.texi`
   ("Server Bootstrap" / "Recursive Bootstrap") in hurdkit's pinned `3p/hurd` checkout

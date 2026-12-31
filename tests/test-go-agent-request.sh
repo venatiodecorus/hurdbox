@@ -7,7 +7,7 @@ unset NO_PROXY no_proxy ALL_PROXY all_proxy
 agent=${1:?usage: tests/test-go-agent-request.sh pi|crush}
 backend=${HURDBOX_CELL:-subhurd}
 repo=$PWD
-box="$repo/bin/hurdbox-go"
+box="$repo/bin/hurdbox"
 scratch=$(mktemp -d "/tmp/opencode/hurdbox-go-${agent}-request.XXXXXX")
 export SCRATCH="$scratch" HURDBOX_CONFIG="$scratch/config" HURDBOX_AGENTS_DIR="$scratch/agents"
 export HURDBOX_ROOT="${HURDBOX_ROOT:-/home/tony/dev/irc/hurdbox}" HURDBOX_PROXY_UPSTREAM_SCHEME=http HURDBOX_CELL="$backend"

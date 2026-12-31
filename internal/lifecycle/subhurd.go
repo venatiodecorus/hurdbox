@@ -92,14 +92,27 @@ func (subhurdDriver) Setup(ctx context.Context, vm *VM, cell *state.Cell) error 
 		"mkdir -p -- " + mount + " || { echo \"sandbox: mkdir mount point failed\" >&2; exit 1; }\n" +
 		"settrans -ca " + mount + " /hurd/9pfs 10.0.2.2:" + strconv.Itoa(cell.NineP.HostPort) + " </dev/null >/tmp/hurdbox-9p.log 2>&1 || { cat /tmp/hurdbox-9p.log >&2; exit 1; }\n" +
 		"ls -a -- " + mount + " >/dev/null || { echo \"sandbox: listing workspace failed\" >&2; exit 1; }"
-	mountCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
-	defer cancel()
-	output, err = runCellSSH(mountCtx, vm, *cell, remote)
-	if err != nil {
-		detail, _ := vm.Run(ctx, "cat /tmp/hurdbox-9p.log 2>&1 || true; ls -ld "+mount+" 2>&1 || true")
-		return fmt.Errorf("mount workspace: %w: %s", err, strings.TrimSpace(output+detail))
+	for attempt := 0; attempt < 3; attempt++ {
+		mountCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+		output, err = runCellSSH(mountCtx, vm, *cell, remote)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		// The rare fresh-cell login failure can happen before the script runs,
+		// or after settrans succeeded. Verify rather than blindly re-mounting.
+		mountedCtx, mountedCancel := context.WithTimeout(ctx, 10*time.Second)
+		_, mountedErr := runCellSSH(mountedCtx, vm, *cell, "showtrans "+mount+" >/dev/null 2>&1")
+		mountedCancel()
+		if mountedErr == nil {
+			return nil
+		}
+		if attempt < 2 {
+			time.Sleep(time.Second)
+		}
 	}
-	return nil
+	detail, _ := vm.Run(ctx, "cat /tmp/hurdbox-9p.log 2>&1 || true; ls -ld "+mount+" 2>&1 || true")
+	return fmt.Errorf("mount workspace: %w: %s", err, strings.TrimSpace(output+detail))
 }
 
 func (subhurdDriver) Teardown(ctx context.Context, vm *VM, cell *state.Cell) error {

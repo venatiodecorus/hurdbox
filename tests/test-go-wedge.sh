@@ -2,7 +2,7 @@
 # Go daemon keepalive and teardown after a frozen cell VM.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-box="$PWD/bin/hurdbox-go"
+box="$PWD/bin/hurdbox"
 backend=${HURDBOX_CELL:-subhurd}
 scratch=$(mktemp -d "/tmp/opencode/hurdbox-go-wedge-${backend}.XXXXXX")
 export SCRATCH="$scratch" HURDBOX_CONFIG="$scratch/config" HURDBOX_ROOT="${HURDBOX_ROOT:-/home/tony/dev/irc/hurdbox}" HURDBOX_PROXY_POLICY=allow-all

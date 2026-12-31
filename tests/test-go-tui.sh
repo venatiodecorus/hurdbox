@@ -2,7 +2,7 @@
 # Real-binary Bubble Tea smoke test: render cells/agents/policy and quit cleanly.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-box="$PWD/bin/hurdbox-go"
+box="$PWD/bin/hurdbox"
 scratch=$(mktemp -d /tmp/opencode/hurdbox-go-tui-test.XXXXXX)
 export SCRATCH="$scratch" HURDBOX_CONFIG="$scratch/config" HURDBOX_ROOT="${HURDBOX_ROOT:-/home/tony/dev/irc/hurdbox}"
 cleanup() {

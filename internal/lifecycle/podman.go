@@ -213,15 +213,17 @@ func deployPodman(ctx context.Context, vm *VM, cell *state.Cell) error {
 	if err := vm.Put(ctx, install, "/tmp/hurdbox-podman-install.sh"); err != nil {
 		return err
 	}
-	output, err := vm.Run(ctx, "set -e; sh /tmp/hurdbox-podman-install.sh "+strconv.Itoa(minFree)+" "+strconv.Itoa(warnFree))
-	if err != nil {
+	if _, err := vm.Run(ctx, "set -e; sh /tmp/hurdbox-podman-install.sh "+strconv.Itoa(minFree)+" "+strconv.Itoa(warnFree)); err != nil {
 		return fmt.Errorf("install Podman stack: %w", err)
 	}
-	lines := strings.Fields(strings.TrimSpace(output))
-	if len(lines) == 0 {
+	ref, err := vm.Run(ctx, "cat /tmp/hurdbox-image-ref")
+	if err != nil {
+		return fmt.Errorf("read loaded Podman image reference: %w", err)
+	}
+	cell.Runtime.ImageRef = strings.TrimSpace(ref)
+	if cell.Runtime.ImageRef == "" {
 		return fmt.Errorf("Podman deploy did not produce an image reference")
 	}
-	cell.Runtime.ImageRef = lines[len(lines)-1]
 	return nil
 }
 

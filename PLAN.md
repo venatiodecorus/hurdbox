@@ -5,27 +5,27 @@ isolated Hurd subhurd, maps the current directory into it, runs the agent there,
 keeps LLM credentials and network policy on the host — the Docker Sandboxes (sbx) model,
 with a subhurd as the sandbox cell.
 
-Status (2026-12-30): the subhurd backend is the default; an experimental Podman
-container backend (`HURDBOX_CELL=podman`) implements Phase 2/3 of
-`../podman/stuff/hurdbox_plan.md` on the Hurdbox `podman-cell` branch alongside the
-`hurdbox-cell` branches in the `../podman` and `../gvisor` forks. Subhurd behavior
-is unchanged.
+Status (2026-12-31): the Go host binary is complete on branch `host-core-go`.
+Both the default subhurd backend and the experimental Podman backend
+(`HURDBOX_CELL=podman`) pass the real VM, agent, egress, crash, wedge, capacity,
+and TUI gates. Legacy Bash cell lifecycle and Python proxy/config code are
+removed; historical phase notes below are preserved for context.
 
-## Architecture (reassessed 2026-12-23 after the subhurd/overlayfs/hkproc repos landed)
+## Architecture (current Go implementation)
 
-hurdbox is a thin **host-side layer** on the hurdkit-org subhurd stack:
+hurdbox is a **host-side Go daemon/CLI/TUI** on the hurdkit-org subhurd stack:
 
 | Layer | Owner | State |
 |---|---|---|
-| VM orchestration (boot/ssh/ports) | hurdbox `scripts/vm.sh` (from node-hurd) | ✓ proven |
+| VM orchestration (boot/ssh/ports) | `internal/lifecycle` + hurdkit `hurd_vm.sh` | ✓ real cells on both backends; dynamic ports and bind retry |
 | Subhurd lifecycle, overlayfs roots, networking, masking, inspection | `../subhurd` (subhurd-add/gate/net-setup/…, patches 0001-0004) | Named boot and namespace inspection passed; PAM-enabled SSH commands failed |
 | Hardened proc (cross-namespace relays fail fast, subhurd-top) | `../hkproc` | ✓ built; optional at runtime, required by smoke |
 | overlayfs translator (overlay roots over the live tree) | `../overlayfs` | ✓ built (overlayfs.static) |
-| Credential/policy proxy | hurdbox `proxy/credproxy.py` | 15/15 fixture tests and overlay-cell CLI fixture passed; egress restricted; per-cell policy override |
-| Workspace mapping (host dir ↔ sandbox, writable) | 9pfs inside the cell | CLI wiring passed for read/write and invalidation; ownership mapping reviewed (ancillary #17) |
-| Agent launch + per-agent config | hurdbox `agents.d/`, `scripts/agent.sh`, pre-cell staging hook | ✓ Pi 1.5.0 on node-hurd and native-Hurd Crush + fixture agent test; same-path 9p, masks, dummy keys/proxy, teardown-on-exit |
-| CLI (`hurdbox <agent>`, policy, secret) | hurdbox `bin/hurdbox` | policy/secret/sandbox/agents done |
-| Podman cell backend (experimental) | hurdbox `scripts/sandbox-podman.sh`, `scripts/deploy-podman.sh`, `scripts/build-agent-image.sh`; `../podman` + `../gvisor` `hurdbox-cell` | ✓ VM deploy, same-path 9pfs, tmpfs `/tmp`, container lifecycle, Linux Pi/Crush, egress/crash/wedge/CLI gates passed |
+| Credential/policy proxy | `internal/proxy`, `internal/config` | Go CONNECT/origin/absolute proxy, injection/redaction, TOML policy/secrets, hot reload; real egress gates pass |
+| Workspace mapping (host dir ↔ sandbox, writable) | 9pfs inside the cell | CLI and agent gates passed for read/write and invalidation; ownership mapping reviewed (ancillary #17) |
+| Agent manifests and runs | `internal/agent`, `agents.d/*.toml`, stage hooks | Pi/Crush and fixture agents pass on both backends, detach/reattach, bounded teardown |
+| CLI, daemon, and TUI | `cmd/hurdbox`, `internal/{daemon,client,tui}` | Auto-start daemon, HTTP/SSE API, framed exec/attach, Bubble Tea views |
+| Podman cell backend (experimental) | `internal/lifecycle/podman.go`; `../podman` + `../gvisor` `hurdbox-cell` | ✓ deploy, same-path 9pfs, tmpfs `/tmp`, lifecycle, Linux Pi/Crush, egress/crash/wedge/capacity gates |
 
 Key insight from the reassessment: the subhurd repo's overlayfs architecture
 (a subhurd's root is an overlay over the **live top-level tree**, writes go to a
@@ -237,7 +237,7 @@ forks and the temporary `patches/` directory has been removed:
 - The Hurd boot priority fallback is in the Hurd fork.
 - The hkproc priority API fix is in `../hkproc-fork`.
 
-**Phase F — TUI and host-core binary (next; spec agreed).**
+**Phase F — TUI and host-core binary (done 2026-12-31).**
 Agreed spec: [docs/host-core-spec.md](docs/host-core-spec.md). Replaces the
 Bash CLI/lifecycle scripts and Python proxy/policy with a Go host binary
 (`bin/hurdbox`): per-`$SCRATCH` auto-started daemon owning cells, VMs, services,
@@ -251,6 +251,15 @@ TUI with suspend-and-handover PTY sessions, logs/events, policy/secrets editor,
 and create-cell/resource forms. Existing integration matrices are the gate
 spec, rewritten black-box; fake VM drivers cover unit tests. Implementation
 order and resolved decisions are in the spec.
+
+Completion evidence: `bin/hurdbox` is the Go CLI/daemon/TUI; legacy Bash cell
+lifecycle, Python credproxy/policy, and old test harnesses are removed. Real VM
+gates passed on both backends for restricted egress, up/run/enter/down, daemon
+restart adoption, crash, wedge (39 s subhurd, 38 s Podman), real Pi and Crush
+against the deterministic provider, and fixture detach/reattach. Podman capacity
+passed preflight failure, failed-start vfs reset, large-image aux disk, and down
+reset. The Bubble Tea model tests and real PTY smoke test pass. Newly discovered
+runtime issues and upstream tracking are in `docs/host-core-issues.md`.
 
 
 **Phase G — Podman container backend (experimental; done 2026-12-30).**

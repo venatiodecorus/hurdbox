@@ -940,6 +940,5 @@ func printUsage(w io.Writer) {
        hurdbox sandbox list [--json] | status NAME [--json]
        hurdbox sandbox up|down|run|enter ...   (backend milestones)
 
-The Go binary is being introduced as bin/hurdbox-go; bin/hurdbox remains the
-legacy CLI until the subhurd and Podman integration gates pass.`)
+The Go binary provides the CLI, daemon, credential proxy, and Bubble Tea TUI.`)
 }

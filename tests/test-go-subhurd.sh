@@ -2,7 +2,7 @@
 # Go daemon subhurd integration: up/run/enter/restart/down on a throwaway VM.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-box="$PWD/bin/hurdbox-go"
+box="$PWD/bin/hurdbox"
 scratch=$(mktemp -d /tmp/opencode/hurdbox-go-subhurd-test.XXXXXX)
 export SCRATCH="$scratch" HURDBOX_CONFIG="$scratch/config" HURDBOX_ROOT="${HURDBOX_ROOT:-/home/tony/dev/irc/hurdbox}"
 export HURDBOX_PROXY_POLICY=allow-all

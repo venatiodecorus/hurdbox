@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-box="$PWD/bin/hurdbox-go"
+box="$PWD/bin/hurdbox"
 scratch=$(mktemp -d /tmp/opencode/hurdbox-core-cli.XXXXXX)
 export SCRATCH="$scratch"
 export HURDBOX_CONFIG="$scratch/config"
