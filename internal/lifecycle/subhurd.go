@@ -64,6 +64,7 @@ func (subhurdDriver) Setup(ctx context.Context, vm *VM, cell *state.Cell) error 
 		output, _ := vm.Run(ctx, "cat /tmp/hurdbox-net.log 2>&1 || true")
 		return fmt.Errorf("cell network setup failed: %s", strings.TrimSpace(output))
 	}
+	startupMark(ctx, "net.setup")
 	output, err := addSubhurd(ctx, vm, *cell)
 	if err != nil {
 		if !strings.Contains(output, "overlayfs: mounting read-only:") {
@@ -78,6 +79,7 @@ func (subhurdDriver) Setup(ctx context.Context, vm *VM, cell *state.Cell) error 
 		}
 	}
 	_ = os.WriteFile(cellLog(vm.scratch, cell.ID, "boot.log"), []byte(output), 0o600)
+	startupMark(ctx, "cell.add")
 	portText, err := vm.Run(ctx, "awk '/^port / {print $2}' /var/lib/subhurds/"+cell.ID+"/config")
 	if err != nil {
 		return err
@@ -87,6 +89,7 @@ func (subhurdDriver) Setup(ctx context.Context, vm *VM, cell *state.Cell) error 
 		return fmt.Errorf("invalid subhurd splice port %q", strings.TrimSpace(portText))
 	}
 	cell.Runtime.SplicePort = port
+	startupMark(ctx, "cell.config")
 	mount := shellQuote(cell.Mountpoint)
 	remote := "set -e\n" +
 		"mkdir -p -- " + mount + " || { echo \"sandbox: mkdir mount point failed\" >&2; exit 1; }\n" +
@@ -97,6 +100,7 @@ func (subhurdDriver) Setup(ctx context.Context, vm *VM, cell *state.Cell) error 
 		output, err = runCellSSH(mountCtx, vm, *cell, remote)
 		cancel()
 		if err == nil {
+			startupMark(ctx, "cell.mount")
 			return nil
 		}
 		// The rare fresh-cell login failure can happen before the script runs,
@@ -105,6 +109,7 @@ func (subhurdDriver) Setup(ctx context.Context, vm *VM, cell *state.Cell) error 
 		_, mountedErr := runCellSSH(mountedCtx, vm, *cell, "showtrans "+mount+" >/dev/null 2>&1")
 		mountedCancel()
 		if mountedErr == nil {
+			startupMark(ctx, "cell.mount")
 			return nil
 		}
 		if attempt < 2 {
@@ -131,57 +136,112 @@ func deploySubhurd(ctx context.Context, vm *VM, cell *state.Cell) error {
 	if err := vm.env.ValidateForSubhurd(); err != nil {
 		return err
 	}
-	staging, err := os.MkdirTemp(vm.scratch, "subhurd-deploy-*")
+	logPath := cellLog(vm.scratch, cell.ID, "deploy.log")
+	cacheDir := filepath.Join(vm.scratch, "cache", "subhurd")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return err
+	}
+	boot := os.Getenv("BOOT")
+	if boot == "" {
+		bootKey, err := subhurdBootKey(vm.env)
+		if err != nil {
+			return err
+		}
+		cachedBoot := filepath.Join(cacheDir, "boot-"+bootKey)
+		if fileExecutable(cachedBoot) {
+			boot = cachedBoot
+			startupMark(ctx, "deploy.boot-cache")
+		} else {
+			staging, err := os.MkdirTemp(vm.scratch, "subhurd-build-*")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(staging)
+			source := filepath.Join(staging, "source")
+			if err := os.MkdirAll(filepath.Join(staging, "build"), 0o700); err != nil {
+				return err
+			}
+			if err := os.MkdirAll(source, 0o700); err != nil {
+				return err
+			}
+			if err := runLogged(ctx, logPath, "git", "-C", vm.env.HURD, "archive", "--format=tar", "--output="+filepath.Join(staging, "source.tar"), "HEAD"); err != nil {
+				return err
+			}
+			if err := runLogged(ctx, logPath, "tar", "-xf", filepath.Join(staging, "source.tar"), "-C", source); err != nil {
+				return err
+			}
+			if err := os.Symlink(filepath.Join(vm.env.SUBHURD, "patches"), filepath.Join(staging, "patches")); err != nil {
+				return err
+			}
+			startupMark(ctx, "deploy.source")
+			if err := runLogged(ctx, logPath, "make", "-C", staging, "-f", filepath.Join(vm.env.SUBHURD, "Makefile"), "boot",
+				"HURD="+source, "HURDKIT_DIR="+vm.env.HURDKIT); err != nil {
+				return err
+			}
+			built := filepath.Join(staging, "build", "hurd-boot", "boot", "boot")
+			if err := cacheBootFile(built, cachedBoot); err != nil {
+				return err
+			}
+			startupMark(ctx, "deploy.build-boot")
+			boot = cachedBoot
+		}
+	}
+	payloadKey, err := subhurdPayloadKey(vm.env, boot)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(staging)
-	payload := filepath.Join(staging, "payload")
-	for _, dir := range []string{filepath.Join(staging, "source"), filepath.Join(staging, "build"), payload} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+	cachedPayload := filepath.Join(cacheDir, "payload-"+payloadKey+".tar")
+	var archive string
+	if fileExists(cachedPayload) {
+		archive = cachedPayload
+		startupMark(ctx, "deploy.payload-cache")
+	} else {
+		staging, err := os.MkdirTemp(vm.scratch, "subhurd-payload-*")
+		if err != nil {
 			return err
 		}
-	}
-	boot := os.Getenv("BOOT")
-	logPath := cellLog(vm.scratch, cell.ID, "deploy.log")
-	if boot == "" {
-		if err := runLogged(ctx, logPath, "git", "-C", vm.env.HURD, "archive", "--format=tar", "--output="+filepath.Join(staging, "source.tar"), "HEAD"); err != nil {
+		defer os.RemoveAll(staging)
+		payload := filepath.Join(staging, "payload")
+		if err := os.MkdirAll(payload, 0o700); err != nil {
 			return err
 		}
-		if err := runLogged(ctx, logPath, "tar", "-xf", filepath.Join(staging, "source.tar"), "-C", filepath.Join(staging, "source")); err != nil {
+		if err := runLogged(ctx, logPath, "make", "-C", vm.env.SUBHURD, "-o", "all", "install",
+			"DESTDIR="+payload, "HURDKIT_DIR="+vm.env.HURDKIT, "BOOT="+boot); err != nil {
 			return err
 		}
-		if err := os.Symlink(filepath.Join(vm.env.SUBHURD, "patches"), filepath.Join(staging, "patches")); err != nil {
+		startupMark(ctx, "deploy.install")
+		copies := [][2]string{
+			{filepath.Join(vm.env.OVERLAYFS, "overlayfs.static"), filepath.Join(payload, "hurd", "overlayfs")},
+			{filepath.Join(vm.env.SUBHURD, "build", "ext2fs.static.patched"), filepath.Join(payload, "hurd", "ext2fs.static")},
+			{filepath.Join(vm.env.SUBHURD, "build", "startup.static.patched"), filepath.Join(payload, "hurd", "startup")},
+			{filepath.Join(vm.env.HURDKIT, "build", "hurd-servers", "pfinet", "pfinet"), filepath.Join(payload, "hurd", "pfinet")},
+		}
+		for _, pair := range copies {
+			if err := copyExecutable(pair[0], pair[1]); err != nil {
+				return err
+			}
+		}
+		startupMark(ctx, "deploy.copies")
+		temp, err := os.CreateTemp(cacheDir, ".payload-*.tar")
+		if err != nil {
 			return err
 		}
-		if err := runLogged(ctx, logPath, "make", "-C", staging, "-f", filepath.Join(vm.env.SUBHURD, "Makefile"), "boot",
-			"HURD="+filepath.Join(staging, "source"), "HURDKIT_DIR="+vm.env.HURDKIT); err != nil {
+		tempPath := temp.Name()
+		_ = temp.Close()
+		defer os.Remove(tempPath)
+		if err := runLogged(ctx, logPath, "tar", "-C", payload, "-cf", tempPath, "hurd", "var"); err != nil {
 			return err
 		}
-		boot = filepath.Join(staging, "build", "hurd-boot", "boot", "boot")
-	}
-	if err := runLogged(ctx, logPath, "make", "-C", vm.env.SUBHURD, "-o", "all", "install",
-		"DESTDIR="+payload, "HURDKIT_DIR="+vm.env.HURDKIT, "BOOT="+boot); err != nil {
-		return err
-	}
-	copies := [][2]string{
-		{filepath.Join(vm.env.OVERLAYFS, "overlayfs.static"), filepath.Join(payload, "hurd", "overlayfs")},
-		{filepath.Join(vm.env.SUBHURD, "build", "ext2fs.static.patched"), filepath.Join(payload, "hurd", "ext2fs.static")},
-		{filepath.Join(vm.env.SUBHURD, "build", "startup.static.patched"), filepath.Join(payload, "hurd", "startup")},
-		{filepath.Join(vm.env.HURDKIT, "build", "hurd-servers", "pfinet", "pfinet"), filepath.Join(payload, "hurd", "pfinet")},
-	}
-	for _, pair := range copies {
-		if err := copyExecutable(pair[0], pair[1]); err != nil {
+		if err := os.Rename(tempPath, cachedPayload); err != nil {
 			return err
 		}
-	}
-	archive := filepath.Join(staging, "payload.tar")
-	if err := runLogged(ctx, logPath, "tar", "-C", payload, "-cf", archive, "hurd", "var"); err != nil {
-		return err
+		startupMark(ctx, "deploy.tar")
+		archive = cachedPayload
 	}
 	if err := vm.Put(ctx, archive, "/tmp/hurdbox-subhurd-payload.tar"); err != nil {
 		return err
 	}
+	startupMark(ctx, "deploy.put")
 	_, err = vm.Run(ctx, `set -e
 b=/var/lib/subhurds
 if ! mkdir "$b"; then
@@ -198,6 +258,7 @@ done
 	if err != nil {
 		return fmt.Errorf("install subhurd payload: %w", err)
 	}
+	startupMark(ctx, "deploy.install-guest")
 	return nil
 }
 

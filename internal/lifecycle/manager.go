@@ -32,6 +32,7 @@ type Manager struct {
 	ninePStarter func(*state.Cell) error
 	proxyStarter func(*state.Cell, bool) error
 	vmBooter     func(context.Context, *VM, *state.Cell, string) error
+	warm         *warmPool
 	locksMu      sync.Mutex
 	locks        map[string]*sync.Mutex
 }
@@ -50,20 +51,25 @@ func NewManager(scratch string, cfg *config.Store, cells *state.Store, eventRing
 	m.vmBooter = func(ctx context.Context, vm *VM, cell *state.Cell, logPath string) error {
 		return vm.Boot(ctx, cell, logPath)
 	}
+	m.warm = newWarmPool(m)
 	return m
 }
 
 func (m *Manager) Up(ctx context.Context, request api.CreateCellRequest) (result state.Cell, retErr error) {
+	start := time.Now()
 	cell, err := m.newCell(request)
 	if err != nil {
 		return state.Cell{}, err
 	}
+	timer := newStartupTimer(m.scratch, cell.ID, start)
+	ctx = withStartupTimer(ctx, timer)
 	lock := m.cellLock(cell.ID)
 	lock.Lock()
 	defer lock.Unlock()
 	if err := m.cells.Create(cell); err != nil {
 		return state.Cell{}, err
 	}
+	timer.mark("cell.prepare")
 	defer func() {
 		if retErr == nil {
 			return
@@ -82,24 +88,67 @@ func (m *Manager) Up(ctx context.Context, request api.CreateCellRequest) (result
 		}
 		m.events.Publish("cell.state", cell.ID, map[string]any{"state": "failed", "error": retErr.Error()})
 	}()
-	vmPort, err := m.ports.Allocate(cell.ID, 3800, 4199)
-	if err != nil {
-		return state.Cell{}, err
+	preparedImage := ""
+	if cell.Backend == state.BackendPodman && cell.Resources.AuxDiskGB == 0 {
+		preparedImage, err = m.ensurePodmanImage(ctx, &cell)
+		if err != nil {
+			return state.Cell{}, fmt.Errorf("prepare Podman image: %w", err)
+		}
+		if cell.Env == nil {
+			cell.Env = map[string]string{}
+		}
+		cell.Env[preparedPodmanEnv] = preparedImage
+		startupMark(ctx, "podman.prepare-image")
 	}
-	ninePPort, err := m.ports.Allocate(cell.ID, 5700, 6099)
-	if err != nil {
-		return state.Cell{}, err
+	warm := m.takeWarm(m.warmKey(&cell, preparedImage))
+	if warm != nil {
+		m.ports.Release(warm.id)
+		targetDir := filepath.Join(m.scratch, "state", "vms", "hb-"+cell.ID)
+		_ = os.RemoveAll(targetDir)
+		if err := os.Rename(warm.dir, targetDir); err != nil {
+			m.stopWarmVM(warm)
+			warm = nil
+		} else {
+			_ = os.RemoveAll(warm.logDir)
+			_ = os.RemoveAll(filepath.Dir(warm.logDir))
+			cell.VM = warm.vm
+			cell.VM.Instance = "hb-" + cell.ID
+			cell.VM.SSHPort = warm.sshPort
+			cell.NineP.HostPort = warm.ninepPort
+			cell.Proxy.HostPort = warm.proxyPort
+			cell.RelayDir = warm.relayDir
+			if err := m.ports.Restore(cell.ID, warm.sshPort); err != nil {
+				return state.Cell{}, err
+			}
+			if err := m.ports.Restore(cell.ID, warm.ninepPort); err != nil {
+				return state.Cell{}, err
+			}
+			if err := m.ports.Restore(cell.ID, warm.proxyPort); err != nil {
+				return state.Cell{}, err
+			}
+		}
 	}
-	cell.VM.SSHPort = vmPort
-	cell.VM.OwnsVM = true
-	cell.NineP.HostPort = ninePPort
-	cell.RelayDir = filepath.Join(m.scratch, "state", "relays", cell.ID)
-	if err := os.MkdirAll(cell.RelayDir, 0o700); err != nil {
-		return state.Cell{}, err
+	if warm == nil {
+		vmPort, err := m.ports.Allocate(cell.ID, 3800, 4199)
+		if err != nil {
+			return state.Cell{}, err
+		}
+		ninePPort, err := m.ports.Allocate(cell.ID, 5700, 6099)
+		if err != nil {
+			return state.Cell{}, err
+		}
+		cell.VM.SSHPort = vmPort
+		cell.VM.OwnsVM = true
+		cell.NineP.HostPort = ninePPort
+		cell.RelayDir = filepath.Join(m.scratch, "state", "relays", cell.ID)
+		if err := os.MkdirAll(cell.RelayDir, 0o700); err != nil {
+			return state.Cell{}, err
+		}
 	}
 	if err := m.cells.Save(cell); err != nil {
 		return state.Cell{}, err
 	}
+	startupMark(ctx, "cell.create")
 	m.events.Publish("cell.created", cell.ID, map[string]any{"backend": cell.Backend, "workspace": cell.Workspace})
 	var ninePErr error
 	for range 20 {
@@ -110,11 +159,11 @@ func (m *Manager) Up(ctx context.Context, request api.CreateCellRequest) (result
 		if !strings.Contains(ninePErr.Error(), "Address already in use") && !strings.Contains(ninePErr.Error(), "EADDRINUSE") {
 			return state.Cell{}, ninePErr
 		}
-		ninePPort, err = m.ports.Allocate(cell.ID, 5700, 6099)
+		retryPort, err := m.ports.Allocate(cell.ID, 5700, 6099)
 		if err != nil {
 			return state.Cell{}, err
 		}
-		cell.NineP.HostPort = ninePPort
+		cell.NineP.HostPort = retryPort
 		if err := m.cells.Save(cell); err != nil {
 			return state.Cell{}, err
 		}
@@ -122,41 +171,50 @@ func (m *Manager) Up(ctx context.Context, request api.CreateCellRequest) (result
 	if ninePErr != nil {
 		return state.Cell{}, ninePErr
 	}
+	startupMark(ctx, "services.9p")
 	if err := m.proxyStarter(&cell, false); err != nil {
 		return state.Cell{}, err
 	}
+	startupMark(ctx, "services.proxy")
 	m.events.Publish("cell.service", cell.ID, map[string]any{"services": "9p and proxy ready"})
-	var bootErr error
 	vm := newVM(m.env, m.scratch, cell)
-	for range 10 {
-		vm = newVM(m.env, m.scratch, cell)
-		bootCtx, cancel := context.WithTimeout(ctx, 13*time.Minute)
-		bootErr = m.vmBooter(bootCtx, vm, &cell, cellLog(m.scratch, cell.ID, "vm.log"))
-		cancel()
-		if bootErr == nil {
-			break
+	vm.baseImage = preparedImage
+	if warm != nil {
+		startupMark(ctx, "vm.warm")
+	} else {
+		var bootErr error
+		for range 10 {
+			vm = newVM(m.env, m.scratch, cell)
+			vm.baseImage = preparedImage
+			bootCtx, cancel := context.WithTimeout(ctx, 13*time.Minute)
+			bootErr = m.vmBooter(bootCtx, vm, &cell, cellLog(m.scratch, cell.ID, "vm.log"))
+			cancel()
+			if bootErr == nil {
+				break
+			}
+			logData, _ := os.ReadFile(cellLog(m.scratch, cell.ID, "vm.log"))
+			logText := strings.ToLower(string(logData))
+			if !isPortBindFailure(logText) {
+				return state.Cell{}, bootErr
+			}
+			if proc.Alive(cell.VM.ProcessRef) {
+				return state.Cell{}, bootErr
+			}
+			_ = os.RemoveAll(vm.dir)
+			cell.VM.ProcessRef = state.ProcessRef{}
+			vmPort, err := m.ports.Allocate(cell.ID, 3800, 4199)
+			if err != nil {
+				return state.Cell{}, err
+			}
+			cell.VM.SSHPort = vmPort
+			if err := m.cells.Save(cell); err != nil {
+				return state.Cell{}, err
+			}
 		}
-		logData, _ := os.ReadFile(cellLog(m.scratch, cell.ID, "vm.log"))
-		logText := strings.ToLower(string(logData))
-		if !isPortBindFailure(logText) {
+		if bootErr != nil {
 			return state.Cell{}, bootErr
 		}
-		if proc.Alive(cell.VM.ProcessRef) {
-			return state.Cell{}, bootErr
-		}
-		_ = os.RemoveAll(vm.dir)
-		cell.VM.ProcessRef = state.ProcessRef{}
-		vmPort, err = m.ports.Allocate(cell.ID, 3800, 4199)
-		if err != nil {
-			return state.Cell{}, err
-		}
-		cell.VM.SSHPort = vmPort
-		if err := m.cells.Save(cell); err != nil {
-			return state.Cell{}, err
-		}
-	}
-	if bootErr != nil {
-		return state.Cell{}, bootErr
+		startupMark(ctx, "vm.boot")
 	}
 	if err := m.cells.Save(cell); err != nil {
 		return state.Cell{}, err
@@ -168,18 +226,23 @@ func (m *Manager) Up(ctx context.Context, request api.CreateCellRequest) (result
 	if err := driver.Prepare(ctx, vm, &cell); err != nil {
 		return state.Cell{}, err
 	}
+	startupMark(ctx, "driver.prepare")
 	if err := runStageHook(ctx, vm, &cell); err != nil {
 		return state.Cell{}, err
 	}
+	startupMark(ctx, "stage")
 	if err := driver.Setup(ctx, vm, &cell); err != nil {
 		return state.Cell{}, err
 	}
+	startupMark(ctx, "driver.setup")
 	cell.State = state.StateReady
 	cell.Health = state.HealthUnknown
 	if err := m.cells.Save(cell); err != nil {
 		return state.Cell{}, err
 	}
+	startupMark(ctx, "ready")
 	m.events.Publish("cell.state", cell.ID, map[string]any{"state": cell.State, "backend": cell.Backend})
+	m.maybeSpawnWarm(cell, preparedImage)
 	return cell, nil
 }
 
@@ -281,9 +344,9 @@ func (m *Manager) startNineP(cell *state.Cell) error {
 }
 
 func (m *Manager) startProxy(cell *state.Cell, restart bool) error {
-	listen := "127.0.0.1:0"
-	if restart {
-		listen = fmt.Sprintf("127.0.0.1:%d", cell.Proxy.HostPort)
+	listen := fmt.Sprintf("127.0.0.1:%d", cell.Proxy.HostPort)
+	if !restart && cell.Proxy.HostPort == 0 {
+		listen = "127.0.0.1:0"
 	}
 	ready := filepath.Join(m.scratch, "state", "cells", cell.ID, "proxy.ready")
 	_ = os.Remove(ready)
@@ -391,6 +454,9 @@ func (m *Manager) Down(ctx context.Context, id string) error {
 		return err
 	}
 	m.events.Publish("cell.state", id, map[string]any{"state": "down"})
+	if len(m.cells.List()) == 0 {
+		m.stopAllWarm(false)
+	}
 	return nil
 }
 

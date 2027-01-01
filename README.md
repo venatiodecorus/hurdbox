@@ -136,7 +136,13 @@ HURDBOX_CELL=podman HURDBOX_PODMAN_AUX_DISK_GB=2 \
 Podman deployment uses the sibling forks and caches artifacts under
 `HURDBOX_PODMAN_CACHE` (default `/tmp/opencode/hurdbox-podman-cache`). The agent
 image is preloaded with `podman load`; no registry pull is needed during cell
-use. The container is long-lived with `--init --network=host`, workspace mounted
+use. A prepared qcow2 of the Podman stack and loaded image is cached under
+`cache/prepared` and reused by fresh cell VMs unless an aux disk is requested.
+Subhurd cells cache the built `boot` binary and deployed payload under
+`$SCRATCH/cache/subhurd`. While cells exist, one pre-booted spare VM per
+resource/backend configuration is kept and handed to the next cell (saving the
+~6s `hurd_vm.sh` boot); it is stopped when the last cell goes down or the daemon
+exits. Set `HURDBOX_NO_WARM_VM=1` to disable the spare pool. The container is long-lived with `--init --network=host`, workspace mounted
 at the same absolute path, read-only `/opt/hurdbox/agents`, and explicit tmpfs
 `/tmp` (except when the workspace itself is `/tmp`). `vfs` storage is reset after
 failed starts and on down. `HURDBOX_PODMAN_MIN_FREE_MB` (default 256) and

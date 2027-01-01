@@ -91,6 +91,7 @@ func Run(ctx context.Context, options Options) error {
 	}
 	d.options.Environment = environment
 	d.lifecycle = lifecycle.NewManager(options.Scratch, configStore, cellStore, d.events, d.ports, environment)
+	defer d.lifecycle.Shutdown()
 	if err := d.lifecycle.Reconcile(runContext); err != nil {
 		return fmt.Errorf("reconcile cells: %w", err)
 	}

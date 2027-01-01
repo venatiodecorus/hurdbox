@@ -3,6 +3,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -100,6 +101,11 @@ type eventsConnectedMsg struct {
 type tickMsg time.Time
 type logMsg struct {
 	line client.LogLine
+	err  error
+}
+type logOpenedMsg struct {
+	log  *logModel
+	text string
 	err  error
 }
 
@@ -209,17 +215,35 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.waitEvent
 	case tickMsg:
 		return m, tea.Batch(tick(), m.loadAll)
-	case logMsg:
-		if m.log != nil {
-			if msg.err == nil {
-				m.log.lines = append(m.log.lines, msg.line.Line)
-				if len(m.log.lines) > 2000 {
-					m.log.lines = m.log.lines[len(m.log.lines)-2000:]
-				}
-			}
-			return m, m.waitLog
+	case logOpenedMsg:
+		if msg.err != nil {
+			m.message = msg.err.Error()
+			return m, nil
 		}
-		return m, nil
+		if msg.log == nil {
+			m.message = msg.text
+			return m, nil
+		}
+		if m.log != nil {
+			m.log.cancel()
+		}
+		m.log = msg.log
+		return m, m.waitLog
+	case logMsg:
+		if m.log == nil {
+			return m, nil
+		}
+		if msg.err != nil {
+			if !errors.Is(msg.err, io.EOF) {
+				m.message = msg.err.Error()
+			}
+			return m, nil
+		}
+		m.log.lines = append(m.log.lines, msg.line.Line)
+		if len(m.log.lines) > 2000 {
+			m.log.lines = m.log.lines[len(m.log.lines)-2000:]
+		}
+		return m, m.waitLog
 	case tea.KeyMsg:
 		return m.key(msg)
 	}
@@ -425,40 +449,40 @@ func (m *Model) clampSelections() {
 }
 
 func (m Model) openLog(cellID string, streams []string) tea.Cmd {
+	previousStream := -1
+	if m.log != nil && m.log.cellID == cellID {
+		previousStream = m.log.stream
+	}
 	return func() tea.Msg {
 		var err error
 		if streams == nil {
 			streams, err = m.api.LogStreams(cellID)
 			if err != nil {
-				return actionMsg{err: err}
+				return logOpenedMsg{err: err}
 			}
 		}
 		if len(streams) == 0 {
-			return actionMsg{text: "no log streams for " + cellID}
+			return logOpenedMsg{text: "no log streams for " + cellID}
 		}
 		streamIndex := 0
-		if m.log != nil && m.log.cellID == cellID {
-			streamIndex = m.log.stream
+		if previousStream >= 0 {
+			streamIndex = previousStream
 			if streamIndex >= len(streams) {
 				streamIndex = 0
 			}
 		}
 		content, err := m.api.Log(cellID, streams[streamIndex])
 		if err != nil {
-			return actionMsg{err: err}
-		}
-		if m.log != nil {
-			m.log.cancel()
+			return logOpenedMsg{err: err}
 		}
 		ctx, cancel := context.WithCancel(m.ctx)
 		ch, err := m.api.FollowLog(ctx, cellID, streams[streamIndex])
 		if err != nil {
 			cancel()
-			return actionMsg{err: err}
+			return logOpenedMsg{err: err}
 		}
-		m.log = &logModel{cellID: cellID, streams: streams, stream: streamIndex,
-			lines: strings.Split(strings.TrimSuffix(content, "\n"), "\n"), channel: ch, cancel: cancel}
-		return m.waitLog
+		return logOpenedMsg{log: &logModel{cellID: cellID, streams: streams, stream: streamIndex,
+			lines: strings.Split(strings.TrimSuffix(content, "\n"), "\n"), channel: ch, cancel: cancel}}
 	}
 }
 

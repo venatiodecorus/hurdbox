@@ -38,6 +38,23 @@ func TestModelCellLifecycleViewsAndForm(t *testing.T) {
 	}
 }
 
+func TestOpenLogFromCellsTab(t *testing.T) {
+	stub := &stubAPI{logs: []string{"startup"}, logText: "line-one\n"}
+	model := NewModel(stub)
+	model.cells = []state.Cell{{ID: "demo", Name: "demo", State: state.StateReady}}
+	model, cmd := model.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	if cmd == nil {
+		t.Fatal("l on cells tab returned no command")
+	}
+	model = updateModel(t, model, cmd())
+	if model.log == nil {
+		t.Fatal("log view did not open")
+	}
+	if view := model.View(); !strings.Contains(view, "startup") || !strings.Contains(view, "line-one") {
+		t.Fatalf("log view = %s", view)
+	}
+}
+
 func TestCellListDownArrowDoesNotPanic(t *testing.T) {
 	model := NewModel(nil)
 	model.cells = []state.Cell{{ID: "demo", Name: "demo", State: state.StateReady}}
@@ -144,6 +161,8 @@ type stubAPI struct {
 	starts   int
 	attaches int
 	lastRun  api.RunRequest
+	logs     []string
+	logText  string
 }
 
 func (s *stubAPI) Status() (api.Status, error)  { return api.Status{}, nil }
@@ -173,8 +192,8 @@ func (s *stubAPI) SaveConfig(config.Config, uint64) (uint64, error) {
 func (s *stubAPI) SecretHosts() ([]string, error)      { return nil, nil }
 func (s *stubAPI) SetSecret(string, string) error      { return nil }
 func (s *stubAPI) DeleteSecret(string) error           { return nil }
-func (s *stubAPI) LogStreams(string) ([]string, error) { return nil, nil }
-func (s *stubAPI) Log(string, string) (string, error)  { return "", nil }
+func (s *stubAPI) LogStreams(string) ([]string, error) { return s.logs, nil }
+func (s *stubAPI) Log(string, string) (string, error)  { return s.logText, nil }
 func (s *stubAPI) Events(context.Context, uint64) (<-chan events.Event, error) {
 	return make(chan events.Event), nil
 }

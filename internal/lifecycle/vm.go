@@ -16,11 +16,12 @@ import (
 )
 
 type VM struct {
-	env     Environment
-	dir     string
-	scratch string
-	sshPort int
-	key     string
+	env       Environment
+	dir       string
+	scratch   string
+	sshPort   int
+	key       string
+	baseImage string
 }
 
 func newVM(env Environment, scratch string, cell state.Cell) *VM {
@@ -54,7 +55,10 @@ func (v *VM) Boot(ctx context.Context, cell *state.Cell, logPath string) error {
 	command := exec.CommandContext(ctx, filepath.Join(v.env.HURDKIT, "scripts", "hurd_vm.sh"), "virtio")
 	command.Stdout = logFile
 	command.Stderr = logFile
-	baseImage := cell.Resources.BaseImage
+	baseImage := v.baseImage
+	if baseImage == "" {
+		baseImage = cell.Resources.BaseImage
+	}
 	if baseImage == "" {
 		baseImage = filepath.Join(v.env.HURDKIT, "img", "hurd.vm.qcow2")
 	}

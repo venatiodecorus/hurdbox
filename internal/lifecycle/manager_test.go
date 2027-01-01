@@ -2,8 +2,10 @@ package lifecycle
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/venatiodecorus/hurdbox/internal/api"
@@ -127,6 +129,15 @@ func TestUpReadyDownWithFakeBackend(t *testing.T) {
 	}
 	if cell.State != state.StateReady || cell.Runtime.SplicePort != 0 {
 		t.Fatalf("cell = %+v", cell)
+	}
+	startup, err := os.ReadFile(cellLog(scratch, "demo", "startup.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{"cell.prepare", "vm.boot", "driver.setup", "ready"} {
+		if !strings.Contains(string(startup), step) {
+			t.Fatalf("startup log missing %s:\n%s", step, startup)
+		}
 	}
 	if status, err := manager.Status(context.Background(), "demo"); err != nil || status != "fake-ok" {
 		t.Fatalf("status = %q, %v", status, err)

@@ -18,6 +18,18 @@ import (
 type podmanDriver struct{}
 
 func (podmanDriver) Prepare(ctx context.Context, vm *VM, cell *state.Cell) error {
+	if cell.Resources.AuxDiskGB == 0 && CellValue(cell, preparedPodmanEnv) != "" {
+		ref, err := vm.Run(ctx, "cat /opt/hurdbox/image-ref")
+		if err != nil {
+			return fmt.Errorf("read prepared Podman image reference: %w", err)
+		}
+		cell.Runtime.ImageRef = strings.TrimSpace(ref)
+		if cell.Runtime.ImageRef == "" {
+			return fmt.Errorf("prepared Podman image has no image reference")
+		}
+		startupMark(ctx, "podman.prepared")
+		return nil
+	}
 	if cell.Resources.AuxDiskGB > 0 {
 		_, err := vm.Run(ctx, `set -e
 mkdir -p /opt/hurdbox
@@ -26,6 +38,7 @@ test "$(df -Pk /opt/hurdbox | awk 'NR==2 {print $1}')" = /dev/wd1`)
 		if err != nil {
 			return fmt.Errorf("mount Podman aux disk: %w", err)
 		}
+		startupMark(ctx, "podman.aux")
 	}
 	if err := deployPodman(ctx, vm, cell); err != nil {
 		return err
@@ -37,6 +50,7 @@ func (podmanDriver) Setup(ctx context.Context, vm *VM, cell *state.Cell) error {
 	if err := checkPodmanSpace(ctx, vm, cell); err != nil {
 		return err
 	}
+	startupMark(ctx, "podman.check")
 	mount := shellQuote(cell.Mountpoint)
 	_, err := vm.Run(ctx, `set -e
 mkdir -p -- `+mount+` || { echo "sandbox: mkdir mount point failed" >&2; exit 1; }
@@ -45,6 +59,7 @@ ls -a -- `+mount+` >/dev/null || { echo "sandbox: listing workspace failed" >&2;
 	if err != nil {
 		return fmt.Errorf("mount Podman workspace: %w", err)
 	}
+	startupMark(ctx, "podman.mount")
 	tmpfs := ""
 	if cell.Mountpoint != "/tmp" {
 		tmpfs = "--tmpfs /tmp "
@@ -61,6 +76,7 @@ mkdir -p /opt/hurdbox/agents
 		return fmt.Errorf("start Podman container: %w", err)
 	}
 	cell.Runtime.ContainerID = strings.TrimSpace(output)
+	startupMark(ctx, "podman.run")
 	running := false
 	for range 20 {
 		status, _ := vm.Run(ctx, `/usr/local/bin/podman inspect -f '{{.State.Status}}' cell 2>/dev/null`)
@@ -74,6 +90,7 @@ mkdir -p /opt/hurdbox/agents
 		_ = resetPodmanStorage(ctx, vm)
 		return fmt.Errorf("Podman container did not reach running state")
 	}
+	startupMark(ctx, "podman.wait")
 	if len(cell.Resources.Masks) > 0 {
 		var script strings.Builder
 		for _, mask := range cell.Resources.Masks {
@@ -82,6 +99,7 @@ mkdir -p /opt/hurdbox/agents
 		if _, err := vm.Run(ctx, "/usr/local/bin/podman exec cell /bin/sh -c "+shellQuote(script.String())); err != nil {
 			return fmt.Errorf("apply Podman masks: %w", err)
 		}
+		startupMark(ctx, "podman.masks")
 	}
 	return nil
 }
@@ -132,67 +150,11 @@ func deployPodman(ctx context.Context, vm *VM, cell *state.Cell) error {
 		return err
 	}
 	logPath := cellLog(vm.scratch, cell.ID, "deploy.log")
-	artifactDir := CellValue(cell, "HURDBOX_PODMAN_ARTIFACT_DIR")
-	if artifactDir == "" {
-		artifactDir = filepath.Join(cache, "artifacts")
+	artifactDir, stage, imageTar, err := ensurePodmanArtifacts(ctx, vm.env, cell, logPath)
+	if err != nil {
+		return err
 	}
-	if !fileExecutable(filepath.Join(artifactDir, "podman")) || !fileExecutable(filepath.Join(artifactDir, "conmon-hurd")) || !fileExists(filepath.Join(artifactDir, "catatonit")) {
-		if artifactDir != filepath.Join(cache, "artifacts") {
-			return fmt.Errorf("incomplete HURDBOX_PODMAN_ARTIFACT_DIR: %s", artifactDir)
-		}
-		build := filepath.Join(vm.env.PODMAN, "hack", "hurd-build.sh")
-		if !fileExecutable(build) {
-			return fmt.Errorf("Podman fork build script missing: %s", build)
-		}
-		if err := runLoggedEnv(ctx, logPath, map[string]string{
-			"GOROOT": vm.env.HURDGo, "CC": vm.env.HURDCC, "OUT": artifactDir,
-			"GOCACHE": envDefault(cell, "GOCACHE", "/tmp/opencode/gocache-hurd-podman"),
-		}, build); err != nil {
-			return err
-		}
-	}
-	stage := CellValue(cell, "HURDBOX_PODMAN_STAGE_TGZ")
-	if stage == "" {
-		stage = filepath.Join(cache, "gvisor-stage.tgz")
-	}
-	if !fileExists(stage) {
-		script := filepath.Join(vm.env.GVISOR, "sync-go-export-hurd.sh")
-		if !fileExecutable(script) {
-			return fmt.Errorf("gVisor fork sync script missing: %s", script)
-		}
-		ref := envDefault(cell, "HURDBOX_GVISOR_REF", "hurdbox-cell")
-		if err := runLoggedEnv(ctx, logPath, map[string]string{
-			"GOROOT": vm.env.HURDGo, "CC": vm.env.HURDCC, "GVISOR": vm.env.GVISOR,
-			"HURD_REF": ref, "STAGE_TGZ": stage,
-			"GO_EXPORT": envDefault(cell, "GO_EXPORT", filepath.Join(cache, "gvisor-go-export")),
-			"GOCACHE":   envDefault(cell, "GOCACHE", "/tmp/opencode/gocache-hurd-gvisor"),
-		}, script); err != nil {
-			return err
-		}
-	}
-	imageTar := CellValue(cell, "HURDBOX_PODMAN_IMAGE_TAR")
-	if imageTar == "" {
-		imageTar = filepath.Join(cache, "agent-image.tar")
-	}
-	if !fileExists(imageTar) {
-		image := envDefault(cell, "HURDBOX_AGENT_IMAGE", "hurdbox-agent:latest")
-		if err := runLogged(ctx, logPath, "docker", "build", "-t", image, filepath.Join(vm.env.Root, "image", "agent")); err != nil {
-			return err
-		}
-		tmp, err := os.CreateTemp(filepath.Dir(imageTar), ".agent-image-*")
-		if err != nil {
-			return err
-		}
-		tmpPath := tmp.Name()
-		tmp.Close()
-		defer os.Remove(tmpPath)
-		if err := runLogged(ctx, logPath, "docker", "save", "-o", tmpPath, image); err != nil {
-			return err
-		}
-		if err := os.Rename(tmpPath, imageTar); err != nil {
-			return err
-		}
-	}
+	startupMark(ctx, "podman.artifacts")
 	for _, item := range []struct{ local, remote string }{
 		{stage, "/tmp/hurdbox-podman-stage.tgz"},
 		{filepath.Join(artifactDir, "conmon-hurd"), "/tmp/hurdbox-conmon-hurd"},
@@ -204,7 +166,99 @@ func deployPodman(ctx context.Context, vm *VM, cell *state.Cell) error {
 			return err
 		}
 	}
+	startupMark(ctx, "podman.put")
+	if err := installPodmanStack(ctx, vm, cell, artifactDir, stage, imageTar); err != nil {
+		return err
+	}
+	startupMark(ctx, "podman.install")
+	ref, err := vm.Run(ctx, "cat /opt/hurdbox/image-ref")
+	if err != nil {
+		return fmt.Errorf("read loaded Podman image reference: %w", err)
+	}
+	cell.Runtime.ImageRef = strings.TrimSpace(ref)
+	if cell.Runtime.ImageRef == "" {
+		return fmt.Errorf("Podman deploy did not produce an image reference")
+	}
+	return nil
+}
+
+func ensurePodmanArtifacts(ctx context.Context, env Environment, cell *state.Cell, logPath string) (artifactDir, stage, imageTar string, err error) {
+	cache := CellValue(cell, "HURDBOX_PODMAN_CACHE")
+	if cache == "" {
+		cache = "/tmp/opencode/hurdbox-podman-cache"
+	}
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		return "", "", "", err
+	}
+	artifactDir = CellValue(cell, "HURDBOX_PODMAN_ARTIFACT_DIR")
+	if artifactDir == "" {
+		artifactDir = filepath.Join(cache, "artifacts")
+	}
+	if !fileExecutable(filepath.Join(artifactDir, "podman")) || !fileExecutable(filepath.Join(artifactDir, "conmon-hurd")) || !fileExists(filepath.Join(artifactDir, "catatonit")) {
+		if artifactDir != filepath.Join(cache, "artifacts") {
+			return "", "", "", fmt.Errorf("incomplete HURDBOX_PODMAN_ARTIFACT_DIR: %s", artifactDir)
+		}
+		build := filepath.Join(env.PODMAN, "hack", "hurd-build.sh")
+		if !fileExecutable(build) {
+			return "", "", "", fmt.Errorf("Podman fork build script missing: %s", build)
+		}
+		if err := runLoggedEnv(ctx, logPath, map[string]string{
+			"GOROOT": env.HURDGo, "CC": env.HURDCC, "OUT": artifactDir,
+			"GOCACHE": envDefault(cell, "GOCACHE", "/tmp/opencode/gocache-hurd-podman"),
+		}, build); err != nil {
+			return "", "", "", err
+		}
+	}
+	stage = CellValue(cell, "HURDBOX_PODMAN_STAGE_TGZ")
+	if stage == "" {
+		stage = filepath.Join(cache, "gvisor-stage.tgz")
+	}
+	if !fileExists(stage) {
+		script := filepath.Join(env.GVISOR, "sync-go-export-hurd.sh")
+		if !fileExecutable(script) {
+			return "", "", "", fmt.Errorf("gVisor fork sync script missing: %s", script)
+		}
+		ref := envDefault(cell, "HURDBOX_GVISOR_REF", "hurdbox-cell")
+		if err := runLoggedEnv(ctx, logPath, map[string]string{
+			"GOROOT": env.HURDGo, "CC": env.HURDCC, "GVISOR": env.GVISOR,
+			"HURD_REF": ref, "STAGE_TGZ": stage,
+			"GO_EXPORT": envDefault(cell, "GO_EXPORT", filepath.Join(cache, "gvisor-go-export")),
+			"GOCACHE":   envDefault(cell, "GOCACHE", "/tmp/opencode/gocache-hurd-gvisor"),
+		}, script); err != nil {
+			return "", "", "", err
+		}
+	}
+	imageTar = CellValue(cell, "HURDBOX_PODMAN_IMAGE_TAR")
+	if imageTar == "" {
+		imageTar = filepath.Join(cache, "agent-image.tar")
+	}
+	if !fileExists(imageTar) {
+		image := envDefault(cell, "HURDBOX_AGENT_IMAGE", "hurdbox-agent:latest")
+		if err := runLogged(ctx, logPath, "docker", "build", "-t", image, filepath.Join(env.Root, "image", "agent")); err != nil {
+			return "", "", "", err
+		}
+		tmp, err := os.CreateTemp(filepath.Dir(imageTar), ".agent-image-*")
+		if err != nil {
+			return "", "", "", err
+		}
+		tmpPath := tmp.Name()
+		tmp.Close()
+		defer os.Remove(tmpPath)
+		if err := runLogged(ctx, logPath, "docker", "save", "-o", tmpPath, image); err != nil {
+			return "", "", "", err
+		}
+		if err := os.Rename(tmpPath, imageTar); err != nil {
+			return "", "", "", err
+		}
+	}
+	return artifactDir, stage, imageTar, nil
+}
+
+func installPodmanStack(ctx context.Context, vm *VM, cell *state.Cell, artifactDir, stage, imageTar string) error {
 	install := filepath.Join(vm.scratch, "state", "cells", cell.ID, "podman-install.sh")
+	if err := os.MkdirAll(filepath.Dir(install), 0o700); err != nil {
+		return err
+	}
 	minFree := envPositiveDefault(cell, "HURDBOX_PODMAN_MIN_FREE_MB", 256)
 	warnFree := envPositiveDefault(cell, "HURDBOX_PODMAN_WARN_FREE_MB", 512)
 	if err := atomicfile.Write(install, []byte(podmanInstallScript), 0o700); err != nil {
@@ -213,16 +267,9 @@ func deployPodman(ctx context.Context, vm *VM, cell *state.Cell) error {
 	if err := vm.Put(ctx, install, "/tmp/hurdbox-podman-install.sh"); err != nil {
 		return err
 	}
+	startupMark(ctx, "podman.install.put")
 	if _, err := vm.Run(ctx, "set -e; sh /tmp/hurdbox-podman-install.sh "+strconv.Itoa(minFree)+" "+strconv.Itoa(warnFree)); err != nil {
 		return fmt.Errorf("install Podman stack: %w", err)
-	}
-	ref, err := vm.Run(ctx, "cat /tmp/hurdbox-image-ref")
-	if err != nil {
-		return fmt.Errorf("read loaded Podman image reference: %w", err)
-	}
-	cell.Runtime.ImageRef = strings.TrimSpace(ref)
-	if cell.Runtime.ImageRef == "" {
-		return fmt.Errorf("Podman deploy did not produce an image reference")
 	}
 	return nil
 }
@@ -305,6 +352,7 @@ EOF
 ref=$(sed -n 's/^Loaded image: //p' /tmp/hurdbox-load.log | tail -1)
 test -n "$ref" || { cat /tmp/hurdbox-load.log >&2; exit 1; }
 printf '%s\n' "$ref" > /tmp/hurdbox-image-ref
+printf '%s\n' "$ref" > /opt/hurdbox/image-ref
 rm -f /tmp/hurdbox-podman-stage.tgz /tmp/hurdbox-conmon-hurd /tmp/hurdbox-catatonit /tmp/hurdbox-podman /opt/hurdbox/agent-image.tar
 /usr/local/bin/podman version >/dev/null
 free_mb=$(df -Pk /opt/hurdbox | awk 'NR==2 {print int($4/1024)}')
