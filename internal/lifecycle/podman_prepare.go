@@ -120,6 +120,7 @@ func (m *Manager) ensurePodmanImage(ctx context.Context, cell *state.Cell) (stri
 	}
 	target := filepath.Join(preparedDir, "image-"+key+".qcow2")
 	if fileExists(target) {
+		m.prunePodmanPreparedImages(preparedDir, target)
 		return target, nil
 	}
 
@@ -199,5 +200,6 @@ func (m *Manager) ensurePodmanImage(ctx context.Context, cell *state.Cell) (stri
 	if err := copyFileAtomic(snapshot, target, 0o600); err != nil {
 		return "", err
 	}
+	m.prunePodmanPreparedImages(preparedDir, target)
 	return target, nil
 }

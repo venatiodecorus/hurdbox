@@ -138,8 +138,9 @@ Podman deployment uses the sibling forks and caches artifacts under
 image is preloaded with `podman load`; no registry pull is needed during cell
 use. A prepared qcow2 of the Podman stack and loaded image is cached under
 `cache/prepared` and reused by fresh cell VMs unless an aux disk is requested.
-Subhurd cells cache the built `boot` binary and deployed payload under
-`$SCRATCH/cache/subhurd`. While cells exist, one pre-booted spare VM per
+Unreferenced prepared images older than 24 hours are pruned during cache use.
+Subhurd cells share their built `boot` and payload cache across scratch dirs via
+`HURDBOX_SUBHURD_CACHE` (default `/tmp/opencode/hurdbox-subhurd-cache`). While cells exist, one pre-booted spare VM per
 resource/backend configuration is kept and handed to the next cell (saving the
 ~6s `hurd_vm.sh` boot); it is stopped when the last cell goes down or the daemon
 exits. Set `HURDBOX_NO_WARM_VM=1` to disable the spare pool. The container is long-lived with `--init --network=host`, workspace mounted

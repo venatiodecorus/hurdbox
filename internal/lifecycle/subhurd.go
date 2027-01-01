@@ -137,7 +137,10 @@ func deploySubhurd(ctx context.Context, vm *VM, cell *state.Cell) error {
 		return err
 	}
 	logPath := cellLog(vm.scratch, cell.ID, "deploy.log")
-	cacheDir := filepath.Join(vm.scratch, "cache", "subhurd")
+	cacheDir := CellValue(cell, "HURDBOX_SUBHURD_CACHE")
+	if cacheDir == "" {
+		cacheDir = filepath.Join("/tmp/opencode", "hurdbox-subhurd-cache")
+	}
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return err
 	}
