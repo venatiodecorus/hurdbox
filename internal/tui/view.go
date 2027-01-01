@@ -203,21 +203,37 @@ type logModel struct {
 	cellID  string
 	streams []string
 	stream  int
+	scroll  int
 	lines   []string
 	channel <-chan client.LogLine
 	cancel  context.CancelFunc
 }
 
-func (m Model) logView() string {
+func (m Model) logHeight() int {
 	height := m.height - 6
 	if height < 5 {
 		height = 20
 	}
+	return height
+}
+
+func (m Model) logView() string {
+	height := m.logHeight()
 	lines := m.log.lines
-	if len(lines) > height {
-		lines = lines[len(lines)-height:]
+	scroll := m.log.scroll
+	if scroll > len(lines) {
+		scroll = len(lines)
 	}
-	title := fmt.Sprintf("Logs: %s · %s (%d/%d) · left/right stream · esc back",
+	end := len(lines) - scroll
+	start := end - height
+	if start < 0 {
+		start = 0
+	}
+	lines = lines[start:end]
+	title := fmt.Sprintf("Logs: %s · %s (%d/%d) · ←/→ ↑/↓ scroll · [ ] stream · esc back",
 		m.log.cellID, m.log.streams[m.log.stream], m.log.stream+1, len(m.log.streams))
+	if m.log.scroll > 0 {
+		title += fmt.Sprintf(" · scrolled %d", m.log.scroll)
+	}
 	return titleStyle.Render(title) + "\n\n" + strings.Join(lines, "\n")
 }

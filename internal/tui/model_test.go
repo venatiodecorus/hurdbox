@@ -38,6 +38,29 @@ func TestModelCellLifecycleViewsAndForm(t *testing.T) {
 	}
 }
 
+func TestLogScrollAndStreamSwitch(t *testing.T) {
+	model := NewModel(nil)
+	model.height = 11 // log height 5
+	model.log = &logModel{cellID: "demo", streams: []string{"a", "b"},
+		lines: []string{"1", "2", "3", "4", "5", "6", "7"}, cancel: func() {}}
+	view := model.logView()
+	if !strings.Contains(view, "3") || !strings.Contains(view, "7") || strings.Contains(view, "1\n") {
+		t.Fatalf("initial log view = %s", view)
+	}
+	model, _ = model.key(tea.KeyMsg{Type: tea.KeyLeft})
+	if model.log.scroll != 1 {
+		t.Fatalf("left arrow scroll = %d", model.log.scroll)
+	}
+	view = model.logView()
+	if strings.Contains(view, "\n7") {
+		t.Fatalf("scrolled view still shows newest line: %s", view)
+	}
+	model, _ = model.key(tea.KeyMsg{Type: tea.KeyRight})
+	if model.log.scroll != 0 {
+		t.Fatalf("right arrow did not return to tail: %d", model.log.scroll)
+	}
+}
+
 func TestOpenLogFromCellsTab(t *testing.T) {
 	stub := &stubAPI{logs: []string{"startup"}, logText: "line-one\n"}
 	model := NewModel(stub)

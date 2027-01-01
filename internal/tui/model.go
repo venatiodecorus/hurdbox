@@ -243,6 +243,15 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if len(m.log.lines) > 2000 {
 			m.log.lines = m.log.lines[len(m.log.lines)-2000:]
 		}
+		if m.log.scroll > 0 {
+			m.log.scroll++
+			if max := len(m.log.lines) - m.logHeight(); m.log.scroll > max {
+				m.log.scroll = max
+			}
+			if m.log.scroll < 0 {
+				m.log.scroll = 0
+			}
+		}
 		return m, m.waitLog
 	case tea.KeyMsg:
 		return m.key(msg)
@@ -259,9 +268,25 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 		case "esc", "q":
 			m.log.cancel()
 			m.log = nil
-		case "left", "right":
-			m.log.stream = (m.log.stream + 1) % len(m.log.streams)
-			return m, m.openLog(m.log.cellID, m.log.streams)
+		case "up", "k", "left":
+			if m.log.scroll < len(m.log.lines)-m.logHeight() {
+				m.log.scroll++
+			}
+		case "down", "j", "right":
+			if m.log.scroll > 0 {
+				m.log.scroll--
+			}
+		case "[", "]":
+			if len(m.log.streams) > 0 {
+				if msg.String() == "[" {
+					m.log.stream = (m.log.stream + len(m.log.streams) - 1) % len(m.log.streams)
+				} else {
+					m.log.stream = (m.log.stream + 1) % len(m.log.streams)
+				}
+				cellID, streams := m.log.cellID, m.log.streams
+				m.log.scroll = 0
+				return m, m.openLog(cellID, streams)
+			}
 		}
 		return m, nil
 	}
@@ -469,6 +494,13 @@ func (m Model) openLog(cellID string, streams []string) tea.Cmd {
 			streamIndex = previousStream
 			if streamIndex >= len(streams) {
 				streamIndex = 0
+			}
+		} else {
+			for i, stream := range streams {
+				if stream == "startup" {
+					streamIndex = i
+					break
+				}
 			}
 		}
 		content, err := m.api.Log(cellID, streams[streamIndex])
